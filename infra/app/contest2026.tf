@@ -1,6 +1,5 @@
 # 2026 공모전 파이프라인(Distributed Map 판) — 3단계에서 옛 것 옆에 새로 만든다.
 # 설정은 인벤토리 §1 · §5 · §7 · §8 과 contests/2026/deploy.sh 그대로, 이름만 새것. 상태 머신 권한은 deploy.sh 의 인라인 정책 범위(버킷만 새것).
-# built 에서는 스케줄 DISABLED · 성공 부재 알람 조용(daily.tf 의 local.pipeline_live).
 
 locals {
   contest_2026_bucket = "readerboard-contest-2026-${local.acct}"
@@ -346,7 +345,7 @@ resource "aws_scheduler_schedule" "contest_2026_daily" {
   group_name                   = aws_scheduler_schedule_group.readerboard.name
   schedule_expression          = "cron(0 0 * * ? *)"
   schedule_expression_timezone = "Asia/Seoul"
-  state                        = local.pipeline_live ? "ENABLED" : "DISABLED"
+  state                        = "ENABLED"
 
   flexible_time_window {
     mode = "OFF"
@@ -403,8 +402,8 @@ resource "aws_cloudwatch_metric_alarm" "contest_2026_no_success" {
   datapoints_to_alarm = 26
   threshold           = 1
   comparison_operator = "LessThanThreshold"
-  treat_missing_data  = local.pipeline_live ? "breaching" : "notBreaching"
-  actions_enabled     = local.pipeline_live
+  treat_missing_data  = "breaching"
+  actions_enabled     = true
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }

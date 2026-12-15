@@ -108,8 +108,8 @@ module "notify" {
   environment = {
     DISCORD_WEBHOOK_PARAM   = local.webhook_param
     DISCORD_MENTION_USER_ID = sensitive(data.aws_ssm_parameter.mention_user_id.value)
-    # RUN_LOCK 안내 문구가 가리키는 테이블. live 전에는 지금 잠금이 있는 옛 테이블.
-    CONTEST_2026_TABLE = var.pipeline_stage == "live" ? "readerboard-contest-2026" : "NovelFlowContest2026"
+    # RUN_LOCK 안내 문구가 가리키는 테이블
+    CONTEST_2026_TABLE = "readerboard-contest-2026"
   }
 }
 
@@ -122,11 +122,8 @@ resource "aws_cloudwatch_event_rule" "pipeline_failure" {
     source      = ["aws.states"]
     detail-type = ["Step Functions Execution Status Change"]
     detail = {
-      status = ["FAILED", "TIMED_OUT", "ABORTED"]
-      stateMachineArn = concat(
-        [{ prefix = "arn:aws:states:${local.region}:${local.acct}:stateMachine:readerboard-" }],
-        [for n in local.legacy_state_machines : "arn:aws:states:${local.region}:${local.acct}:stateMachine:${n}"],
-      )
+      status          = ["FAILED", "TIMED_OUT", "ABORTED"]
+      stateMachineArn = [{ prefix = "arn:aws:states:${local.region}:${local.acct}:stateMachine:readerboard-" }]
     }
   })
 }
@@ -137,10 +134,7 @@ resource "aws_cloudwatch_event_rule" "alarm_state" {
   event_pattern = jsonencode({
     source      = ["aws.cloudwatch"]
     detail-type = ["CloudWatch Alarm State Change"]
-    resources = concat(
-      [{ prefix = "arn:aws:cloudwatch:${local.region}:${local.acct}:alarm:readerboard-" }],
-      [for n in local.legacy_alarms : "arn:aws:cloudwatch:${local.region}:${local.acct}:alarm:${n}"],
-    )
+    resources   = [{ prefix = "arn:aws:cloudwatch:${local.region}:${local.acct}:alarm:readerboard-" }]
   })
 }
 
@@ -387,7 +381,7 @@ resource "aws_scheduler_schedule" "deadline_watch" {
   group_name                   = aws_scheduler_schedule_group.readerboard.name
   schedule_expression          = each.value
   schedule_expression_timezone = "Asia/Seoul"
-  state                        = local.pipeline_live ? "ENABLED" : "DISABLED"
+  state                        = "ENABLED"
 
   flexible_time_window {
     mode = "OFF"

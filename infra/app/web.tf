@@ -81,7 +81,7 @@ import {
 
 # 2단계: 웹 API Gateway · CloudFront · WAF 는 운영 중인 것을 가져왔다(Task 8). 가져온 뒤에도 import 블록은 남긴다(CI plan 에 가져오기가 보이게).
 # Task 10b 에서 새 함수 readerboard-web-api · 새 버킷 · 새 Function · 새 OAC 로 옮기고 이름을 readerboard 로 바꿨다(WAF 이름만 예외).
-# 관리하지 않는 것(4단계에서 지움): 옛 함수 np-trend-webapp-api · 옛 워머와 그 스케줄, 옛 버킷, 옛 CloudFront Function · OAC,
+# 관리하지 않는 것(2026-12-16 retire_legacy.py 로 지움): 옛 함수 np-trend-webapp-api · 옛 워머와 그 스케줄, 옛 버킷, 옛 CloudFront Function · OAC,
 # GET / 의 메서드 · 통합 응답(AWS_PROXY 라 쓰이지 않음), 옛 배포 273ocx 등 배포 이력.
 
 locals {
@@ -409,22 +409,13 @@ data "aws_ssm_parameter" "award_ids" {
 }
 
 locals {
-  # 3단계 전환(pipeline_stage = live) 전까지는 옛 테이블을 읽는다.
-  web_tables_old = {
-    DAILY_TABLE           = "NovelRanks"
-    CONTEST_TABLE_2025    = "ContestStats2025"
-    CONTEST_TABLE_2026    = "NovelFlowContest2026"
-    EPISODE_HISTORY_TABLE = "NovelFlowEpisodeHistory"
-    EPISODE_CHECKS_TABLE  = "readerboard-episode-checks" # R4 — 옛 · 새 단계 모두 새 테이블 하나
-  }
-  web_tables_new = {
+  web_tables = {
     DAILY_TABLE           = "readerboard-daily-ranks"
     CONTEST_TABLE_2025    = "readerboard-contest-2025"
     CONTEST_TABLE_2026    = "readerboard-contest-2026"
     EPISODE_HISTORY_TABLE = "readerboard-episode-history"
     EPISODE_CHECKS_TABLE  = "readerboard-episode-checks"
   }
-  web_tables = var.pipeline_stage == "live" ? local.web_tables_new : local.web_tables_old
 
   award_ids = { for k, v in jsondecode(data.aws_ssm_parameter.award_ids.insecure_value) : k => sensitive(v) }
 
@@ -435,12 +426,11 @@ locals {
 
 # ---------------------------------------------------------------- 웹 API Lambda
 
-# 전환 기간에는 옛 · 새 테이블을 모두 읽는다(값을 바꾸는 PR 하나로 테이블만 옮겨 가게). 옛 이름은 4단계에서 뺀다.
 data "aws_iam_policy_document" "web_api" {
   statement {
     actions = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem", "dynamodb:Scan"]
     resources = flatten([
-      for t in concat(values(local.web_tables_old), values(local.web_tables_new)) : [
+      for t in distinct(values(local.web_tables)) : [
         "${local.ddb_table_arn}/${t}",
         "${local.ddb_table_arn}/${t}/index/*",
       ]
