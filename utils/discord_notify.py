@@ -5,10 +5,10 @@
 읽는 사람이 상태 머신 이름이나 내부 용어(그림자, placeholder…)를 몰라도 무슨 일인지 알 수 있어야 한다.
 
 받는 것
-  * Step Functions 실행 상태 변경 (EventBridge 규칙 `novelflow-pipeline-failure`)
+  * Step Functions 실행 상태 변경 (EventBridge 규칙 `readerboard-pipeline-failure`)
       → 실패·타임아웃·중단. **멘션한다 — 시험 실행(입력에 `dry_run`/`test_mode`)도.** 시험 실패는 대개 운영도 같은 코드라
         같은 오류가 난다는 뜻이다(2026-10-04 시험 실패 멘션이 파서 이미지 배포 버그를 자정 전에 잡았다). 카드는 회색·시험 표시.
-  * CloudWatch 알람 상태 변경 (EventBridge 규칙 `novelflow-alarm-state`)
+  * CloudWatch 알람 상태 변경 (EventBridge 규칙 `readerboard-alarm-state`)
       → ALARM 이면 멘션, ALARM 에서 OK 로 풀리면 멘션 없이. 알람을 만들 때 생기는
         INSUFFICIENT_DATA → OK 같은 전환은 소식이 아니므로 보내지 않는다.
   * 구조화된 알림 — 파이프라인이 직접 invoke:
@@ -45,14 +45,11 @@ MENTION_USER_ID = os.environ.get('DISCORD_MENTION_USER_ID', '')
 REGION = os.environ.get('AWS_REGION', 'ap-northeast-2')
 KST = timezone(timedelta(hours=9))
 
-# 배포된 이름은 옛 프로젝트명(NpTrend*)이라 화면에는 뜻으로 보여 준다.
+# 상태 머신 이름 → 화면에 보일 뜻.
 # (이름, 기록 날짜 = 실행 시작 KST 에서 몇 시간 전의 날짜인가)
 PIPELINES = {
     'readerboard-daily': ('데일리 랭킹', 0),
     'readerboard-contest-2026': ('2026 공모전', 12),
-    'NpTrendCrawlerWorkflow': ('데일리 랭킹', 0),                 # 21:00 실행, 그날 날짜
-    'NpTrendContestDataPipelineMainWorkflow': ('2025 공모전', 0),
-    'NovelFlowContest2026DMapWorkflow': ('2026 공모전', 12),     # 00:00 실행, 방금 끝난 날 (옛 이름 셋은 4단계까지)
 }
 
 LEVELS = {   # 색, 제목 앞 기호
@@ -125,21 +122,6 @@ DEFAULT_ACTION = {
 REPROCESS_ACTION = "같은 입력으로 다시 실행하세요(원본 재계산은 마감이 없습니다). 먼저 `\"dry_run\": true` 로 확인하세요."
 
 ALARMS = {   # 알람 이름 → (짧은 제목, 무슨 일인지, 해야 할 일)
-    'novelflow-daily-no-success-26h': ('데일리 수집이 하루 넘게 성공 없음', "데일리 랭킹 수집이 26시간 넘게 한 번도 성공하지 않았습니다(실행 자체가 없었을 수도 있습니다).",
-                                       "스케줄러 `run-np-trend-crawler-daily` 가 켜져 있는지, 최근 실행이 실패했는지 확인하세요."),
-    'novelflow-contest-no-success-26h': ('2025 공모전 수집이 하루 넘게 성공 없음', "2025 공모전 수집이 26시간 넘게 한 번도 성공하지 않았습니다(실행 자체가 없었을 수도 있습니다).",
-                                         "스케줄 `RunContestDataPipelineDaily` 와 최근 실행을 확인하세요."),
-    'np-trend-crawler-dlq-alarm': ('데일리 예약 실행이 시작되지 못함', "스케줄러 `run-np-trend-crawler-daily` 가 데일리 상태 머신을 시작하지 못해 "
-                                   "실패 보관함(DLQ)에 남겼습니다. 그날 데일리 수집이 아예 돌지 않았을 수 있습니다.",
-                                   "DLQ `np-trend-crawler-dlq` 메시지의 오류(권한·대상 없음 등)를 확인하고, 21:15 전이면 입력에서 `scheduled` 를 빼고 수동 실행하세요."),
-    'novelflow-contest-2026-no-success-26h': ('2026 공모전 자정 수집이 하루 넘게 성공 없음', "2026 공모전 자정 수집이 26시간 넘게 한 번도 성공하지 않았습니다(실행 자체가 없었을 수도 있습니다).",
-                                              "스케줄 `NovelFlowContest2026Daily` 가 켜져 있는지, 최근 자정 실행이 실패·거절됐는지 확인하세요. "
-                                              "받기가 끝난 날이면 원본 재계산으로 살릴 수 있습니다."),
-    'novelflow-contest-2026-collector-errors': ('2026 공모전 번호 수집기 오류', "2026 공모전 참가작 번호 수집기(11:30·23:30 준비 실행 또는 자정)가 오류를 냈습니다.",
-                                                "한 번이면 다음 실행이 이어받습니다. 반복되면 로그 `/aws/lambda/novelflow-contest-2026-id-collector` 를 확인하세요."),
-    'novelflow-daily-ingestion-errors': ('데일리 DB 적재 오류', "데일리 결과를 DB 에 넣는 단계(적재)가 오류를 냈습니다. 수집은 성공했어도 그날 랭킹이 사이트에 안 보일 수 있습니다.",
-                                         "사이트에서 그날 랭킹이 보이는지 확인하세요. 로그 `/aws/lambda/np-trend-data-ingestion`."),
-    # 새 이름(readerboard-*). 위의 옛 이름은 옛 리소스가 있는 4단계까지 남긴다.
     'readerboard-daily-no-success-26h': ('데일리 수집이 하루 넘게 성공 없음', "데일리 랭킹 수집이 26시간 넘게 한 번도 성공하지 않았습니다(실행 자체가 없었을 수도 있습니다).",
                                          "스케줄 `readerboard/daily` 가 켜져 있는지, 최근 실행이 실패했는지 확인하세요."),
     'readerboard-daily-schedule-dlq': ('데일리 예약 실행이 시작되지 못함', "스케줄 `readerboard/daily` 가 데일리 상태 머신을 시작하지 못해 "

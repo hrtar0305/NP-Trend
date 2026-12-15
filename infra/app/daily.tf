@@ -1,12 +1,7 @@
 # 데일리 파이프라인(수집 · 적재 · 검색 동기화) — 3단계에서 옛 것 옆에 새로 만든다.
 # 설정 값은 인벤토리 §1 · §4 · §5 · §7 · §8 그대로, 이름만 새것. 권한은 코드가 실제로 부르는 것만(옛 역할의 관리형 정책은 참고하지 않음).
-# pipeline_stage = "built" 에서는 아무것도 돌지 않는다: S3 알림 · 스트림 ESM 없음, 스케줄 DISABLED, 성공 부재 알람은 울리지 않음.
 
 locals {
-  # built 다음 단계(rehearsal · live)에서만 데일리 버킷 → 적재, 테이블 스트림 → 검색 동기화를 잇는다(대량 복사가 끝난 뒤).
-  pipeline_connected = var.pipeline_stage != "built"
-  pipeline_live      = var.pipeline_stage == "live"
-
   # data 스택 리소스는 이름 규칙으로 조합한다(데이터 소스로 조회하지 않음 — Global Constraints). contest2026.tf 도 쓴다.
   daily_bucket          = "readerboard-daily-${local.acct}"
   raw_bucket            = "readerboard-raw-html-${local.acct}"
@@ -298,9 +293,22 @@ module "daily_ingest" {
   }
 }
 
-resource "aws_lambda_permission" "daily_ingest_s3" {
-  count = local.pipeline_connected ? 1 : 0
+moved {
+  from = aws_lambda_permission.daily_ingest_s3[0]
+  to   = aws_lambda_permission.daily_ingest_s3
+}
 
+moved {
+  from = aws_s3_bucket_notification.daily[0]
+  to   = aws_s3_bucket_notification.daily
+}
+
+moved {
+  from = aws_lambda_event_source_mapping.search_sync[0]
+  to   = aws_lambda_event_source_mapping.search_sync
+}
+
+resource "aws_lambda_permission" "daily_ingest_s3" {
   statement_id   = "s3-daily-bucket"
   action         = "lambda:InvokeFunction"
   function_name  = module.daily_ingest.function_name
@@ -311,8 +319,6 @@ resource "aws_lambda_permission" "daily_ingest_s3" {
 
 # 옛 np-trend-data-ranking 과 같이 필터 없이 ObjectCreated:* (코드가 .jsonl · .csv 외는 건너뛴다)
 resource "aws_s3_bucket_notification" "daily" {
-  count = local.pipeline_connected ? 1 : 0
-
   bucket = local.daily_bucket
 
   lambda_function {
@@ -373,17 +379,13 @@ module "search_sync" {
   }
 }
 
-# 스트림 ARN 만 데이터 소스로 읽는 예외(Global Constraints) — 테이블이 생기는 rehearsal 부터만 읽는다.
+# 스트림 ARN 만 데이터 소스로 읽는 예외(Global Constraints)
 data "aws_dynamodb_table" "daily_ranks" {
-  count = local.pipeline_connected ? 1 : 0
-
   name = local.daily_ranks_table
 }
 
 resource "aws_lambda_event_source_mapping" "search_sync" {
-  count = local.pipeline_connected ? 1 : 0
-
-  event_source_arn                   = data.aws_dynamodb_table.daily_ranks[0].stream_arn
+  event_source_arn                   = data.aws_dynamodb_table.daily_ranks.stream_arn
   function_name                      = module.search_sync.arn
   starting_position                  = "LATEST"
   batch_size                         = 100
@@ -539,7 +541,7 @@ resource "aws_sfn_state_machine" "daily" {
   depends_on = [aws_iam_role_policy.daily_sfn]
 }
 
-# ---------------------------------------------------------------- 스케줄 (live 에서만 켠다)
+# ---------------------------------------------------------------- 스케줄
 
 resource "aws_iam_role" "daily_scheduler" {
   name                 = "readerboard-daily-scheduler"
@@ -572,7 +574,7 @@ resource "aws_scheduler_schedule" "daily" {
   group_name                   = aws_scheduler_schedule_group.readerboard.name
   schedule_expression          = "cron(00 21 * * ? *)"
   schedule_expression_timezone = "Asia/Seoul"
-  state                        = local.pipeline_live ? "ENABLED" : "DISABLED"
+  state                        = "ENABLED"
 
   flexible_time_window {
     mode = "OFF"
@@ -596,8 +598,7 @@ resource "aws_scheduler_schedule" "daily" {
 
 # ---------------------------------------------------------------- 알람 (→ readerboard-alerts, Discord 는 Task 7 의 접두 규칙)
 
-# 성공 부재는 데이터 없음 = 위반이라 live 전에는 곧바로 ALARM 이 된다. actions_enabled 는 이메일만 막고 상태 변경 이벤트
-# (→ readerboard-alarm-state → Discord 멘션)는 막지 못해서, live 전에는 데이터 없음을 위반으로 보지 않는다.
+# 성공 부재는 데이터 없음 = 위반이다(실행이 없었다는 뜻이므로 울려야 한다).
 resource "aws_cloudwatch_metric_alarm" "daily_no_success" {
   alarm_name          = "readerboard-daily-no-success-26h"
   alarm_description   = "Readerboard 데일리(readerboard-daily)가 26시간 동안 한 번도 성공하지 않음(스케줄 미실행 포함)"
@@ -610,13 +611,12 @@ resource "aws_cloudwatch_metric_alarm" "daily_no_success" {
   datapoints_to_alarm = 26
   threshold           = 1
   comparison_operator = "LessThanThreshold"
-  treat_missing_data  = local.pipeline_live ? "breaching" : "notBreaching"
-  actions_enabled     = local.pipeline_live
+  treat_missing_data  = "breaching"
+  actions_enabled     = true
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
 
-# 스케줄이 꺼진 동안 DLQ 는 비어 있어 live 전에 울릴 일이 없다
 resource "aws_cloudwatch_metric_alarm" "daily_schedule_dlq" {
   alarm_name          = "readerboard-daily-schedule-dlq"
   alarm_description   = "데일리 스케줄이 readerboard-daily 를 시작하지 못함 — 큐 readerboard-daily-schedule-dlq"
@@ -633,7 +633,7 @@ resource "aws_cloudwatch_metric_alarm" "daily_schedule_dlq" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
-# 실제 오류에만 울린다(데이터 없음 = 정상). rehearsal 의 오류도 알아야 하므로 단계와 무관하게 켠다.
+# 실제 오류에만 울린다(데이터 없음 = 정상).
 resource "aws_cloudwatch_metric_alarm" "daily_ingest_errors" {
   alarm_name          = "readerboard-daily-ingest-errors"
   alarm_description   = "데일리 적재 Lambda(readerboard-daily-ingest) 오류 — S3 {date}.jsonl → DynamoDB 적재가 실패하면 S3 가 2번 다시 부른 뒤 버린다. 로그 /aws/lambda/readerboard-daily-ingest"
