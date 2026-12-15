@@ -71,11 +71,13 @@ def make(writes=True, missing=(), handlers=None, protected=True, backups=None, l
         "s3": {"head_bucket": p, "list_object_versions": _versions()},
         "ssm": {"get_parameter": p, "get_parameters_by_path": lambda **kw: {"Parameters": [
             {"Name": "/NP-Trend/Contest2025/LastCheckedID"}, {"Name": "/NP-Trend/Contest2025/kei-health-x"}]}},
-        "cloudfront": {"describe_function": p, "get_origin_access_control": p},
+        "cloudfront": {"describe_function": lambda **kw: (p(**kw), {"ETag": "live-etag" if kw.get("Stage") == "LIVE" else "dev-etag"})[1],
+                       "get_origin_access_control": p},
         "ecs": {"describe_task_definition": p, "describe_clusters": lambda **kw: {"clusters": [{"status": "ACTIVE"}]}},
         "cloudformation": {"describe_stacks": p},
         "iam": {
-            "get_role": p, "get_policy": p,
+            "get_role": p,
+            "get_policy": lambda **kw: (p(**kw), {"Policy": {"AttachmentCount": 0}})[1],
             "list_attached_role_policies": lambda **kw: {"AttachedPolicies": [
                 {"PolicyArn": "arn:aws:iam::aws:policy/Basic"}, {"PolicyArn": f"arn:aws:iam::{ACCT}:policy/old-{kw['RoleName'][:3]}"}]},
             "list_role_policies": lambda **kw: {"PolicyNames": ["inline1"]},
@@ -233,7 +235,7 @@ class RetireLegacy(unittest.TestCase):
         chain = ["delete_schedule", "delete_rule", "delete_state_machine", "delete_function", "delete_queue",
                  "delete_alarms", "delete_topic", "delete_repository", "delete_table", "delete_bucket",
                  "delete_parameter", "delete_function", "delete_origin_access_control", "deregister_task_definition",
-                 "delete_cluster", "delete_stack", "delete_role", "put_retention_policy"]
+                 "delete_stack", "delete_cluster", "delete_role", "put_retention_policy"]
         idx = [first[m] for m in dict.fromkeys(chain)]
         self.assertEqual(idx, sorted(idx))
 
@@ -243,7 +245,69 @@ class RetireLegacy(unittest.TestCase):
                                               "ecr", "table")], [18, 4, 5, 6, 2, 5, 1, 3, 4])
         self.assertEqual(len([b for b in L["bucket"] if "migration" not in b]), 5)
         self.assertEqual(len(L["ssm"]), 4)
+        self.assertEqual(len(L["iam-policy"]), 6)
         self.assertFalse([n for v in L.values() for n in v if n.startswith("readerboard-") and "migration" not in n])
+
+    def test_kei_health_policy_never_detached_or_deleted(self):
+        c, log = make(handlers={("iam", "list_attached_role_policies"): lambda **kw: {"AttachedPolicies": [
+            {"PolicyArn": f"arn:aws:iam::{ACCT}:policy/kei-health-x"}, {"PolicyArn": f"arn:aws:iam::{ACCT}:policy/readerboard-boundary"},
+            {"PolicyArn": f"arn:aws:iam::{ACCT}:policy/old"}]}})
+        r.execute(c, sleep=lambda s: None, log=lambda *_: None)
+        touched = [kw["PolicyArn"] for s, m, kw in log if m in ("detach_role_policy", "delete_policy", "delete_policy_version")]
+        self.assertFalse([a for a in touched if "kei-health" in a or "readerboard" in a])
+        self.assertIn(f"arn:aws:iam::{ACCT}:policy/old", touched)
+        self.assertNotIn("kei-health", " ".join(n for k, n, e in r.plan(c) if k == "iam-policy"))
+
+    def test_explicit_unattached_policies_listed_with_arn(self):
+        c, _ = make()
+        names = [n for k, n, e in r.plan(c) if k == "iam-policy"]
+        self.assertIn("arn:aws:iam::<acct>:policy/service-role/XRayAccessPolicy-7998631b-7a4d-4e28-99a6-defa8ad8c78e", names)
+
+    def test_policy_still_attached_elsewhere_is_kept(self):
+        c, log = make(handlers={("iam", "get_policy"): lambda **kw: {"Policy": {"AttachmentCount": 1}}})
+        r._remove_policy(c, f"arn:aws:iam::{ACCT}:policy/old")
+        self.assertEqual(methods(log, "delete_policy", "delete_policy_version"), [])
+
+    def test_missing_cloudfront_function_is_gone(self):
+        e = ClientError({"Error": {"Code": "NoSuchFunctionExists", "Message": "x"}}, "DescribeFunction")
+        c, log = make(handlers={("cloudfront", "describe_function"): lambda **kw: (_ for _ in ()).throw(e)})
+        self.assertFalse([1 for k, n, ex in r.plan(c) if k == "cloudfront-function" and ex])
+        r.execute(c, sleep=lambda s: None, log=lambda *_: None)
+        self.assertEqual(methods(log, "delete_function"), [("lambda", "delete_function")] * 18)
+
+    def test_cloudfront_delete_uses_development_etag(self):
+        c, log = make()
+        r._remove("cloudfront-function", c, ACCT, "novelflow-spa-rewrite", None)
+        self.assertEqual([kw["IfMatch"] for s, m, kw in log if m == "delete_function"], ["dev-etag"])
+        self.assertNotIn("LIVE", [kw.get("Stage") for s, m, kw in log])
+
+    def test_invalid_parameter_is_not_swallowed(self):
+        e = ClientError({"Error": {"Code": "InvalidParameterException", "Message": "x"}}, "PutRetentionPolicy")
+        c, _ = make(handlers={("logs", "put_retention_policy"): lambda **kw: (_ for _ in ()).throw(e)})
+        with self.assertRaises(ClientError):
+            r.execute(c, sleep=lambda s: None, log=lambda *_: None)
+
+    def test_backup_wait_times_out_and_keeps_table(self):
+        sleeps = []
+        c, log = make(handlers={("dynamodb", "describe_backup"):
+                                lambda **kw: {"BackupDescription": {"BackupDetails": {"BackupStatus": "CREATING"}}}})
+        with self.assertRaises(RuntimeError):
+            r._remove_table(c, "NovelRanks", sleeps.append)
+        self.assertEqual(len(sleeps), r.BACKUP_POLLS)
+        self.assertEqual(methods(log, "delete_table"), [])
+
+    def test_backup_deleted_status_raises(self):
+        c, log = make(handlers={("dynamodb", "describe_backup"):
+                                lambda **kw: {"BackupDescription": {"BackupDetails": {"BackupStatus": "DELETED"}}}})
+        with self.assertRaises(RuntimeError):
+            r._remove_table(c, "NovelRanks", lambda s: None)
+        self.assertEqual(methods(log, "delete_table"), [])
+
+    def test_stack_deleted_and_awaited_before_cluster(self):
+        c, log = make(handlers={("ecs", "describe_clusters"): lambda **kw: {"clusters": [{"status": "INACTIVE"}]}})
+        r.execute(c, sleep=lambda s: None, log=lambda *_: None)
+        order = [m for s, m, kw in log if m in ("delete_stack", "wait:stack_delete_complete", "delete_cluster")]
+        self.assertEqual(order, ["delete_stack", "wait:stack_delete_complete"])
 
 
 if __name__ == "__main__":

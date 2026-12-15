@@ -22,6 +22,7 @@ REGION = "ap-northeast-2"
 OLD_TABLES = ["NovelRanks", "NovelFlowEpisodeHistory", "NovelFlowContest2026", "ContestStats2025"]
 CONTEST_2025_SSM = "/NP-Trend/Contest2025/"
 LOG_RETENTION_DAYS = 365
+BACKUP_POLLS = 180  # 10초 간격 30분
 
 _LAMBDAS = [
     "np-trend-crawler-get-ranking", "np-trend-crawler-get-novel-data", "np-trend-crawler-consolidate-data",
@@ -53,8 +54,8 @@ LEGACY = {
     "cloudfront-function": ["novelflow-spa-rewrite"],
     "cloudfront-oac": ["E211ZG90E92H0L"],
     "ecs-taskdef": ["np-trend-crawler-task:2", "np-trend-crawler-task:3", "np-trend-crawler-task:4"],
-    "ecs-cluster": ["np-trend-cluster"],
     "cfn-stack": ["Infra-ECS-Cluster-np-trend-cluster-d4113946"],
+    "ecs-cluster": ["np-trend-cluster"],
     "iam-role": [
         "NpTrendCrawlerLambdaExecutionRole", "NpTrendCrawlerStepFunctionExecutionRole", "NpTrendWebappAPIRole",
         "novelflow-discord-notify-role", "novelflow-usage-watch-role", "novelflow-usage-watch-scheduler",
@@ -67,6 +68,15 @@ LEGACY = {
         "StepFunctions-NpTrendContestDataParserExpressWork-role-n5tppzi2m",
         "StepFunctions-NpTrendContestDataPipelineMainWorkf-role-exgs611p9",
     ],
+    # 연결 없는 고객 관리형 정책 6개(인벤토리 §12, 경로 /service-role/, 연결 0 — 읽기 전용 조회로 이름 확인). ARN 은 실행 때 만든다.
+    "iam-policy": [
+        "CloudWatchLogsDeliveryFullAccessPolicy-f9e604dd-1ba2-44cd-b6a7-17193c4d3ddb",
+        "XRayAccessPolicy-7998631b-7a4d-4e28-99a6-defa8ad8c78e",
+        "XRayAccessPolicy-2ae4feb1-bd5b-4d81-bd8c-6d8f7796dc91",
+        "AWSLambdaBasicExecutionRole-f9aae117-1fd5-4d98-83b4-abb276f975de",
+        "LambdaInvokeScopedAccessPolicy-46243b6d-0bbd-48f0-b145-28204c2bf706",
+        "LambdaInvokeScopedAccessPolicy-85804d81-5133-4641-9a07-7e0d98056058",
+    ],
     "log-retention": (
         ["/aws/lambda/" + n for n in _LAMBDAS]
         + ["/aws/lambda/np-trend-crawler-purge-sqs", "/aws/lambda/np-trend-crawler-save-to-s3",
@@ -78,13 +88,13 @@ LEGACY = {
 
 # 지우는 순서. backup · iam-policy 는 이름을 목록으로 찾아내는 종류다(위 LEGACY 에 없음).
 ORDER = ["schedule", "rule", "state-machine", "lambda", "queue", "alarm", "sns-topic", "ecr", "table", "backup",
-         "bucket", "ssm", "cloudfront-function", "cloudfront-oac", "ecs-taskdef", "ecs-cluster", "cfn-stack",
+         "bucket", "ssm", "cloudfront-function", "cloudfront-oac", "ecs-taskdef", "cfn-stack", "ecs-cluster",
          "iam-role", "iam-policy", "log-retention"]
 
 _GONE = {"NotFound", "404", "NoSuchEntity", "NoSuchBucket", "NoSuchKey", "ResourceNotFoundException", "ParameterNotFound",
          "QueueDoesNotExist", "AWS.SimpleQueueService.NonExistentQueue", "NoSuchFunction", "NoSuchOriginAccessControl",
          "NotFoundException", "TableNotFoundException", "StateMachineDoesNotExist", "RepositoryNotFoundException",
-         "NoSuchCloudFrontFunction", "ClusterNotFoundException", "InvalidParameterException"}
+         "NoSuchFunctionExists", "ClusterNotFoundException"}
 
 
 def _gone(e):
@@ -103,7 +113,8 @@ def _quiet(fn, **kw):
 
 def _excluded(name, kind):
     # kei-health 는 다른 프로젝트 리소스. readerboard/* ECR 은 로그인 대체 Lambda · 파서 이미지가 쓴다.
-    return "kei-health" in name.lower() or (kind == "ecr" and name.lower().startswith("readerboard"))
+    low = name.lower()
+    return "kei-health" in low or (kind == "ecr" and low.startswith("readerboard")) or (kind == "iam-policy" and "readerboard" in low)
 
 
 def _arn(c, acct, service, resource):
@@ -141,11 +152,11 @@ def _legacy_policy_arns(c, roles):
 
 
 def _names(kind, c, acct, ctx):
-    if kind == "backup":
-        return _backup_names(c, acct, ctx)
-    if kind == "iam-policy":
-        return ctx["policies"]
     base = [n.format(acct=acct) for n in LEGACY.get(kind, [])]
+    if kind == "backup":
+        base = _backup_names(c, acct, ctx)
+    if kind == "iam-policy":
+        base = [f"arn:aws:iam::{acct}:policy/service-role/{n}" for n in base] + ctx["policies"]
     if kind == "ssm":
         base += _ssm_names(c, acct, ctx)
     return [n for n in dict.fromkeys(base) if not _excluded(n, kind)]
@@ -178,7 +189,7 @@ def _probe(kind, c, acct, n):
     elif kind == "ssm":
         c["ssm"].get_parameter(Name=n)
     elif kind == "cloudfront-function":
-        c["cloudfront"].describe_function(Name=n, Stage="LIVE")
+        c["cloudfront"].describe_function(Name=n)
     elif kind == "cloudfront-oac":
         c["cloudfront"].get_origin_access_control(Id=n)
     elif kind == "ecs-taskdef":
@@ -200,8 +211,15 @@ def _probe(kind, c, acct, n):
 def _remove_table(c, n, sleep):
     d = c["dynamodb"]
     arn = d.create_backup(TableName=n, BackupName=f"final-{datetime.date.today():%Y-%m-%d}")["BackupDetails"]["BackupArn"]
-    while d.describe_backup(BackupArn=arn)["BackupDescription"]["BackupDetails"]["BackupStatus"] != "AVAILABLE":
+    for _ in range(BACKUP_POLLS):
+        status = d.describe_backup(BackupArn=arn)["BackupDescription"]["BackupDetails"]["BackupStatus"]
+        if status == "AVAILABLE":
+            break
+        if status == "DELETED":
+            raise RuntimeError(f"{n} final 백업이 DELETED 가 됐다 — 테이블을 지우지 않는다")
         sleep(10)
+    else:
+        raise RuntimeError(f"{n} final 백업이 {BACKUP_POLLS * 10 // 60}분 안에 AVAILABLE 이 되지 않았다 — 테이블을 지우지 않는다")
     if d.describe_table(TableName=n)["Table"].get("DeletionProtectionEnabled"):
         d.update_table(TableName=n, DeletionProtectionEnabled=False)
         d.get_waiter("table_exists").wait(TableName=n)
@@ -235,6 +253,8 @@ def _remove_bucket(c, n):
 def _remove_role(c, n):
     iam = c["iam"]
     for p in iam.list_attached_role_policies(RoleName=n)["AttachedPolicies"]:
+        if _excluded(p["PolicyArn"], "iam-policy"):
+            continue
         iam.detach_role_policy(RoleName=n, PolicyArn=p["PolicyArn"])
     for p in iam.list_role_policies(RoleName=n)["PolicyNames"]:
         iam.delete_role_policy(RoleName=n, PolicyName=p)
@@ -245,6 +265,10 @@ def _remove_role(c, n):
 
 def _remove_policy(c, n):
     iam = c["iam"]
+    # 역할에서 뗀 뒤에도 다른 곳에 붙어 있으면 지우지 않는다
+    if iam.get_policy(PolicyArn=n)["Policy"]["AttachmentCount"]:
+        print(f"  건너뜀: {n.split('/')[-1]} 은(는) 다른 곳에 아직 붙어 있다")
+        return
     for v in iam.list_policy_versions(PolicyArn=n)["Versions"]:
         if not v["IsDefaultVersion"]:
             iam.delete_policy_version(PolicyArn=n, VersionId=v["VersionId"])
@@ -282,7 +306,7 @@ def _remove(kind, c, acct, n, sleep):
     elif kind == "ssm":
         c["ssm"].delete_parameter(Name=n)
     elif kind == "cloudfront-function":
-        etag = c["cloudfront"].describe_function(Name=n, Stage="LIVE")["ETag"]
+        etag = c["cloudfront"].describe_function(Name=n)["ETag"]  # 지우기는 DEVELOPMENT 단계의 ETag 를 요구한다
         c["cloudfront"].delete_function(Name=n, IfMatch=etag)
     elif kind == "cloudfront-oac":
         etag = c["cloudfront"].get_origin_access_control(Id=n)["ETag"]
@@ -293,6 +317,7 @@ def _remove(kind, c, acct, n, sleep):
         c["ecs"].delete_cluster(cluster=n)
     elif kind == "cfn-stack":
         c["cloudformation"].delete_stack(StackName=n)
+        c["cloudformation"].get_waiter("stack_delete_complete").wait(StackName=n)  # 클러스터는 스택이 만들었다 — 스택이 먼저
     elif kind == "iam-role":
         _remove_role(c, n)
     elif kind == "iam-policy":

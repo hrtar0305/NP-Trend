@@ -389,7 +389,7 @@ resource "aws_scheduler_schedule" "contest_2026_prep" {
 
 # ---------------------------------------------------------------- 알람
 
-# daily.tf 의 daily_no_success 와 같은 이유로 live 전에는 데이터 없음을 위반으로 보지 않는다
+# daily.tf 의 daily_no_success 와 같이 데이터 없음 = 위반(breaching)
 resource "aws_cloudwatch_metric_alarm" "contest_2026_no_success" {
   alarm_name          = "readerboard-contest-2026-no-success-26h"
   alarm_description   = "2026 공모전 자정 수집(readerboard-contest-2026)이 26시간 동안 한 번도 성공하지 않음(스케줄 미실행 포함)"

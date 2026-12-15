@@ -541,7 +541,7 @@ resource "aws_sfn_state_machine" "daily" {
   depends_on = [aws_iam_role_policy.daily_sfn]
 }
 
-# ---------------------------------------------------------------- 스케줄 (live 에서만 켠다)
+# ---------------------------------------------------------------- 스케줄
 
 resource "aws_iam_role" "daily_scheduler" {
   name                 = "readerboard-daily-scheduler"
@@ -598,8 +598,7 @@ resource "aws_scheduler_schedule" "daily" {
 
 # ---------------------------------------------------------------- 알람 (→ readerboard-alerts, Discord 는 Task 7 의 접두 규칙)
 
-# 성공 부재는 데이터 없음 = 위반이라 live 전에는 곧바로 ALARM 이 된다. actions_enabled 는 이메일만 막고 상태 변경 이벤트
-# (→ readerboard-alarm-state → Discord 멘션)는 막지 못해서, live 전에는 데이터 없음을 위반으로 보지 않는다.
+# 성공 부재는 데이터 없음 = 위반이다(실행이 없었다는 뜻이므로 울려야 한다).
 resource "aws_cloudwatch_metric_alarm" "daily_no_success" {
   alarm_name          = "readerboard-daily-no-success-26h"
   alarm_description   = "Readerboard 데일리(readerboard-daily)가 26시간 동안 한 번도 성공하지 않음(스케줄 미실행 포함)"
@@ -618,7 +617,6 @@ resource "aws_cloudwatch_metric_alarm" "daily_no_success" {
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
 
-# 스케줄이 꺼진 동안 DLQ 는 비어 있어 live 전에 울릴 일이 없다
 resource "aws_cloudwatch_metric_alarm" "daily_schedule_dlq" {
   alarm_name          = "readerboard-daily-schedule-dlq"
   alarm_description   = "데일리 스케줄이 readerboard-daily 를 시작하지 못함 — 큐 readerboard-daily-schedule-dlq"
