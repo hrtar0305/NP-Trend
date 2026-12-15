@@ -51,11 +51,15 @@ class Names(unittest.TestCase):
             self.assertNotIn('np-trend', ' '.join(D.ALARMS[n]).lower())
             self.assertNotIn('novelflow', ' '.join(D.ALARMS[n]).lower())
 
-    def test_legacy_names_still_known(self):
+    def test_legacy_names_gone(self):
         for n in ('NpTrendCrawlerWorkflow', 'NpTrendContestDataPipelineMainWorkflow', 'NovelFlowContest2026DMapWorkflow'):
-            self.assertIn(n, D.PIPELINES)
-        self.assertIn('novelflow-daily-no-success-26h', D.ALARMS)
-        self.assertIn('np-trend-crawler-dlq-alarm', D.ALARMS)
+            self.assertNotIn(n, D.PIPELINES)
+        for n in ('novelflow-daily-no-success-26h', 'novelflow-contest-no-success-26h', 'np-trend-crawler-dlq-alarm',
+                  'novelflow-contest-2026-no-success-26h', 'novelflow-contest-2026-collector-errors',
+                  'novelflow-daily-ingestion-errors'):
+            self.assertNotIn(n, D.ALARMS)
+        self.assertIn('readerboard-daily', D.PIPELINES)
+        self.assertIn('readerboard-contest-2026', D.PIPELINES)
 
     def test_run_lock_help_uses_table_env(self):
         self.assertTrue(any('`TestContestTable` 테이블' in a for *_, a in D.ERROR_CASES))
