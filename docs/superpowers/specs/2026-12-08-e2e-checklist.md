@@ -51,7 +51,7 @@ sha256 은 키 순서와 **행(dict) 목록의 순서**를 보지 않는다 — 
 | 2단계 10a · 10b apply 뒤 | 옛 함수가 살아 있는 동안 `snapshot --target old`(old-now) 와 `snapshot --target mixed`(mixed-now) 를 잇달아 떠서 `compare old-now mixed-now` 차이 0(같은 테이블을 옛 · 새 함수가 읽음 — 차이면 새 함수 쪽 문제), 그리고 `compare` 기준값 차이 0(여기만 차이면 기준값 쪽 변화 — 「기준값을 다시 뜨는 경우」). 수동 확인 | 웹, 보안 |
 | 리허설(Task 15) | `snapshot --target old` → 기준값 차이 0(기준값이 아직 유효한지), `snapshot --target new --daily-date <오늘> --contest-date <어제>` → 기준값과 데일리 · 공모전 절이 같음 | 데일리, 공모전 |
 | 전환일(Task 16) | Step 1(옛 스케줄을 끄기 전) `snapshot --target old`(cut-old), 가져오기 뒤 같은 날짜로 `snapshot --target new`(cut-new) → `compare cut-old cut-new` **차이 0**(같은 데이터라 최신 엔드포인트까지 같다), `compare` 기준값 차이 0, 수동 확인 | 전부 |
-| 전환 뒤 7일 매일(01:00 이후) | `snapshot --target new` → `compare` 기준값 차이 0. 새 파이프라인이 쓴 날의 데일리 · 공모전 · 웹 | 전부 |
+| 전환 뒤 7일 매일(01:00 이후) | `snapshot --target new` → `compare` 기준값 차이 0. 새 파이프라인이 쓴 날의 데일리 · 공모전 · 웹 | 전부 
 
 ## 데일리
 
@@ -112,6 +112,7 @@ sha256 은 키 순서와 **행(dict) 목록의 순서**를 보지 않는다 — 
   - 예외 — 데일리의 **조건부 필드**는 그날 데이터에 따라 생긴다. 기준값(2026-12-08)에 없으므로 `새로 생김` · 타입 추가로만 나오고 `빠짐` 으로는 나오지 않는다. 아래 줄만 나오면 정상이다(2026-12-09 실측: 공모전 12-01~12-08 모두 차이 없음, 데일리는 이 줄들만).
     - `SerialStatus` 새로 생김 + `Badges[].class` 에 `null` · `Badges[].color` 에 `str` 추가 — 연재 상태 배지(연재중단 · 연재지연 등, class 가 `s_inv` 하나 + 배경색 style)가 있는 작품이 순위에 든 날(`crawler/app.py` `_extract_badge_spans` · `_serial_status_from_badges`). 12-01~12-03.
     - `RetentionFetchError` · `RetentionFetchError[]` 새로 생김 — 잔류율 재료를 재시도 뒤에도 못 받은 작품이 있는 날(`crawler/app.py` `_collect_retention`). 12-06.
+    - 2026 공모전 표에도 같은 조건부 필드(`RetentionFetchError`)가 생긴다 — 2026-12-10 · 12-13 실측: 노벨피아가 빈 본문의 200 을 돌려준 날이라 서버 쪽 원인이며 회귀가 아니다.
 - 웹 `sha256` 차이는 실패다(옮긴 데이터가 다르거나 웹 API 환경 변수 — 테이블 이름 · `HIDE_ADULT_CONTENT` · 수상작 ID — 가 다르다). 단 아래 「기준값을 다시 뜨는 경우」를 먼저 본다.
 - 공모전 태그 랭킹(`/api/contests/2026/ranks/tags/{c}` · `/api/contests/2025/ranks/tags/{k}`)은 `score_linear` 로만 정렬한 뒤 `Rank` 를 매겨(`main.py` `get_contest_tags_by_date`),
   점수가 같은 태그끼리의 순서는 DynamoDB 지도의 키 순서를 따른다. 내보내기 · 가져오기로 그 순서가 바뀌면 해시가 달라질 수 있다 — 두 응답을 `tag` 로 맞춰 보아 행 · 점수는 모두 같고
