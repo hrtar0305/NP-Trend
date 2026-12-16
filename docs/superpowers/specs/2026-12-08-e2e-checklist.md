@@ -51,7 +51,7 @@ sha256 은 키 순서와 **행(dict) 목록의 순서**를 보지 않는다 — 
 | 2단계 10a · 10b apply 뒤 | 옛 함수가 살아 있는 동안 `snapshot --target old`(old-now) 와 `snapshot --target mixed`(mixed-now) 를 잇달아 떠서 `compare old-now mixed-now` 차이 0(같은 테이블을 옛 · 새 함수가 읽음 — 차이면 새 함수 쪽 문제), 그리고 `compare` 기준값 차이 0(여기만 차이면 기준값 쪽 변화 — 「기준값을 다시 뜨는 경우」). 수동 확인 | 웹, 보안 |
 | 리허설(Task 15) | `snapshot --target old` → 기준값 차이 0(기준값이 아직 유효한지), `snapshot --target new --daily-date <오늘> --contest-date <어제>` → 기준값과 데일리 · 공모전 절이 같음 | 데일리, 공모전 |
 | 전환일(Task 16) | Step 1(옛 스케줄을 끄기 전) `snapshot --target old`(cut-old), 가져오기 뒤 같은 날짜로 `snapshot --target new`(cut-new) → `compare cut-old cut-new` **차이 0**(같은 데이터라 최신 엔드포인트까지 같다), `compare` 기준값 차이 0, 수동 확인 | 전부 |
-| 전환 뒤 7일 매일(01:00 이후) | `snapshot --target new` → `compare` 기준값 차이 0. 새 파이프라인이 쓴 날의 데일리 · 공모전 · 웹 | 전부 
+| 전환 뒤 7일 매일(01:00 이후) | `snapshot --target new` → `compare` 기준값 차이 0. 새 파이프라인이 쓴 날의 데일리 · 공모전 · 웹 | 전부 |
 
 ## 데일리
 

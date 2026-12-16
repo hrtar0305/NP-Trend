@@ -290,7 +290,7 @@ Algolia 는 사용량 조회 권한(usage ACL) 키가 SSM `/readerboard/algolia/
 공모전 데이터는 **약 1년(그 공모전 일정)** 만 받는다 — 매년 새 공모전이 열리고, 끝난 공모전을 계속 받으면 쌓이기만 한다. 일정이 미리
 정해지지 않아 종료일을 걸지 않고, 끝낼 때 사람이 한다:
 
-1. 스케줄을 끈다 — `aws scheduler update-schedule ... --state DISABLED`(2026 은 `contest-2026-daily`·`contest-2026-prep` 둘 다 — `infra/app/contest2026.tf` 의 `state` 를 `DISABLED` 로 바꾸는 PR. 콘솔에서 끄면 다음 배포가 다시 켠다).
+1. 스케줄을 끈다 — `infra/app/contest2026.tf` 의 `contest-2026-daily`·`contest-2026-prep` 둘 다 `state` 를 `DISABLED` 로 바꾸는 PR(콘솔 · CLI 로 끄면 다음 배포가 다시 켠다).
 2. 그 공모전의 **성공 부재 알람을 지운다** — 남겨 두면 마지막 실행 26시간 뒤 ALARM 이 되어 Discord 멘션·이메일이 간다.
    2026 은 `readerboard-contest-2026-no-success-26h`, `readerboard-contest-2026-collector-errors`(`contest2026.tf` 에서 지우는 PR).
 3. 제시간 감시의 그 공모전 마감 알림을 뺀다 — 남겨 두면 매일 00:30 에 '시작되지 않음' 멘션이 간다. 2026 은 `infra/app/notify.tf`
