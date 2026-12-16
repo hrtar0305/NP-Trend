@@ -5,7 +5,7 @@ Readerboard는 세 개의 독립적인 서버리스 파이프라인(데일리 �
 | 파이프라인 | 시각(KST) | 규모 | 구조 |
 |---|---|---|---|
 | 데일리 랭킹 | 매일 21:00 | 상위 500편 | Standard + Express Map(동시 20) → SQS → consolidate |
-| 2025 공모전 | 매일 14:00 | 4,719편 전수 | SQS Task/Result 큐 + 완료 폴링 |
+| 2025 공모전 | (2026-10-12 수집 종료) | 4,719편 전수 | SQS Task/Result 큐 + 완료 폴링 — 리소스는 2026-12-16 삭제, 코드·데이터만 남음 |
 | 2026 공모전 | 매일 00:00 | 참가작 전수(3,500편+) | Standard + Distributed Map(묶음 단위) + 대조·재시도 |
 
 > "왜 이렇게 설계했는가"는 [DECISIONS.md](./DECISIONS.md)를 참고하세요.
@@ -22,7 +22,7 @@ EventBridge (매일 오후 9시 KST)
         │     ├ Parameter Store에서 로그인 정보 조회
         │     ├ requests로 노벨피아 로그인 + 연령 제한 작품 표시 ON(실패하면 GetRankingWithBrowser — 옛 Playwright 이미지 함수, 당분간)
         │     ├ 쿠키를 requests 세션에 주입 → 상위 500개 랭킹 크롤링
-        │     └ 소설 목록(ID, 순위, 점수) + 쿠키 버전 반환(쿠키 본체는 SSM SecureString /NP-Trend/AUTH_COOKIES)
+        │     └ 소설 목록(ID, 순위, 점수) + 쿠키 버전 반환(쿠키 본체는 SSM SecureString /readerboard/daily/auth-cookies)
         │
         ├─▶ Express Workflow (Map, MaxConcurrency: 20)
         │     └─▶ Lambda: parse_novel_details (소설 1개당, crawler/app.py)
@@ -45,7 +45,7 @@ EventBridge (매일 오후 9시 KST)
 
 S3 업로드 트리거 (`{date}.jsonl`)
   └─▶ Lambda: data_ingestion (data-pipeline/data_ingestion.py)
-        ├ CSV 파싱 → DynamoDB(NovelRanks) 저장
+        ├ CSV 파싱 → DynamoDB(`readerboard-daily-ranks`) 저장
         ├ 태그 트렌드 통계 계산·저장 (STATS#<date>)
         └ AVAILABLE_DATES 메타데이터 갱신
 
@@ -78,41 +78,17 @@ consolidate가 전건을 들면 Lambda 메모리가 5GB대가 됩니다. 묶음(
 페이지가 순서대로 들어 있습니다(URL·POST 파라미터·상태 코드 포함). CSRF 토큰 같은
 비밀값은 값만 치환하고 구조는 보존합니다.
 
-## 2. 공모전 데이터 파이프라인 (`contests/2025/`)
+## 2. 공모전 데이터 파이프라인 (`contests/2025/`, 수집 종료)
 
-참가작 전수를 처리해야 해 Express Workflow의 5분 제한을 우회합니다([DECISIONS.md](./DECISIONS.md) 참조). 참가작 풀은 접수 기간(2025-10) 동안 약 1,800건에서 **4,719건**으로 성장한 뒤 동결됐습니다(2025-10-31 이후 id_collector 미실행). 파이프라인은 매일 이 4,719건 전수를 재수집합니다.
-
-```
-EventBridge (매일 오후 2시 KST)
-  └─▶ Step Functions (Standard Workflow, 제한 20분)
-        ├─▶ Task/Result SQS 큐 Purge (SDK 통합) → Wait 65초
-        ├─▶ Lambda: get_id_list_from_s3 (contest_detail_parser/app.py)
-        │     └ S3의 공모전 ID 목록을 Task 큐로 Fan-out (batch 10, 부분 실패 시 예외)
-        │
-        ├─▶ Wait & Check 루프
-        │     └─▶ Lambda: check_completion (Result 큐 유니크 ID 수 확인)
-        │
-        └─▶ Lambda: consolidate_contest_data
-              ├ Result 큐 전체 수집 + 중복 제거(최초 타임스탬프 우선) + 수량 검증
-              ├ View 기준 Rank 부여, 태그 통계(3-track) 계산
-              └ DynamoDB(ContestStats2025) 저장 + CONTEST_AVAILABLE_DATES 갱신
-
-Lambda: parser (SQS Task 큐 트리거, batch 80, Reserved Concurrency 40)
-  ├ 상세 페이지 스크래핑 (익명 세션 — DECISIONS 참조)
-  ├ 결과를 Result 큐로 전송
-  └ **배치 단위 원본 묶음**을 raw 버킷에 1회 PUT  ← 2025 파이프라인은 꺼 둠
-       (`RAW_HTML_BUCKET` 이 비어 있으면 건너뜀)
-
-별도: contest_id_collector/app.py — novel_id를 증분 스캔하며 공모전 배지 보유작 ID를 수집해 S3에 저장
-```
-
-파서는 쓸 수 없는 페이지를 묶음 끝에서 2·5초 뒤 다시 받습니다(남은 시간이 60초 아래면 멈춤). 적재는 ParsingFailed 2% 초과,
-하루 사이 새로 접근 불가가 된 작품 500편 초과면 쓰지 않습니다.
+참가작 전수를 처리해야 해 Express Workflow의 5분 제한을 우회하는 SQS Task/Result 큐 + 완료 폴링 구조였습니다([DECISIONS.md](./DECISIONS.md) 참조).
+참가작 풀은 접수 기간(2025-10) 동안 약 1,800건에서 **4,719건**으로 성장한 뒤 동결됐고, 매일 이 4,719건 전수를 재수집하다
+**2026-10-12 수집을 끝냈습니다**. 스케줄 · Lambda · 상태 머신 · 큐는 2026-12-16 에 지웠고, `contests/2025/` 코드는 기록으로만 남습니다.
+데이터(`readerboard-contest-2025` 테이블)와 화면은 그대로 있습니다. 태그 통계는 구 3-track 스코어링(DECISIONS 참조)입니다.
 
 ## 2-b. 2026 공모전 파이프라인 (`contests/2026/`)
 
 2025와 같은 SQS 구조로 시작했다가 2026-10-02 자정분부터 **Distributed Map** 판으로 돕니다. 하루의 값은 자정 값이라,
-00:00에 시작해 마감(D+1 00:30) 안에서만 받고 실패하면 한 번 자동 재실행합니다. 배포는 `bash contests/2026/deploy.sh`.
+00:00에 시작해 마감(D+1 00:30) 안에서만 받고 실패하면 한 번 자동 재실행합니다. 배포는 main 머지(CD, 리소스는 `infra/app/contest2026.tf`).
 
 ```
 EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 '준비 실행'은 예선 마감(10/29) 뒤 꺼짐
@@ -131,7 +107,7 @@ EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 
 - **그림자 실행(`dry_run`)**: 같은 흐름을 쓰기 없이 돌려 운영 행과 필드·값을 견줍니다. 배포 전 검증에 씁니다.
 - **기성/신인**: 수집기가 작가의 다른 작품 목록을 원문 그대로 받아 두고(이 요청만 로그인 세션 — 익명은 연령 제한 작품을 뺀다), 판정은 백엔드가 합니다(웹 개편과 함께 배포).
 
-## 2-c. 연재 기록 (`NovelFlowEpisodeHistory`)
+## 2-c. 연재 기록 (`readerboard-episode-history`)
 
 '그날 회차를 올렸나'는 회차 수의 전날 대비 차이로 셀 수 없습니다(삭제와 업로드가 겹치면 가려진다). 그래서 데일리 상세 수집과
 2026 공모전 HistoryMap이 작품의 **실제 회차 목록**(회차 번호 → 목록에 찍힌 날짜)을 받아 작품별 한 항목에 누적합니다.
@@ -174,7 +150,7 @@ EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 
 
 랭킹·공모전 테이블은 PK=`ID`, SK=`Date` 구조이며(연재 기록 테이블만 PK=`NovelId` 단일 키), 실제 데이터 항목과 메타/통계용 특수 항목이 같은 테이블에 공존합니다.
 
-### `NovelRanks` (데일리)
+### `readerboard-daily-ranks` (데일리)
 
 | 항목 종류 | ID | Date | 주요 속성 |
 |-----------|----|----|-----------|
@@ -186,7 +162,7 @@ EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 
 - **GSI `AuthorIDIndex`** (PK AuthorID): 작가별 작품 조회.
 - **DynamoDB Streams** → `update_search_index` → Algolia.
 
-### `ContestStats2025` (공모전)
+### `readerboard-contest-2025` (2025 공모전)
 
 | 항목 종류 | ID | Date | 주요 속성 |
 |-----------|----|----|-----------|
@@ -196,7 +172,7 @@ EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 
 
 - **GSI `DateViewIndex`** (PK Date): 특정 날짜 전체 공모전 조회.
 
-### `NovelFlowContest2026` (2026 공모전)
+### `readerboard-contest-2026` (2026 공모전)
 
 | 항목 종류 | ID | Date | 주요 속성 |
 |-----------|----|----|-----------|
@@ -204,14 +180,14 @@ EventBridge Scheduler (매일 00:00 KST)             ← 11:30·23:30 수집기 
 | 일간 태그 통계 | `DAILY_TAG_STATS#<date>` | `<date>` | 일간 순위 기준 태그 점수(대표) — 구 3-track `TAG_STATS#` 도 비교용으로 계속 |
 | 날짜 메타 · 잠금 | `CONTEST_AVAILABLE_DATES` / `RUN_LOCK#<date>` | `METADATA` / `LOCK` | 수집일 목록 / 예약 실행 날짜 잠금 |
 
-### `NovelFlowEpisodeHistory` (연재 기록)
+### `readerboard-episode-history` (연재 기록)
 
 | 항목 | 키 | 주요 속성 |
 |---|---|---|
 | 작품별 회차 목록 | `NovelId` | Episodes(회차 → [목록 날짜, …]), CheckedAt(마지막으로 바뀐 확인) |
 | 확인 시각(`readerboard-episode-checks`) | `NovelId` | CheckedAt(바뀌지 않은 밤의 마지막 확인) |
 
-### `NovelRanks` 의 특수 항목
+### `readerboard-daily-ranks` 의 특수 항목
 
 소설 스냅샷과 태그 통계 외에 `RSNAP#<date>`(분석 리포트용 압축 스냅샷 — 날짜당 랭킹 340KB 를 16KB 병렬 배열로),
 `ADULT_BLOCKLIST`(과거 전 기간 연령 제한 작품 목록), `RUN_LOCK#<date>`(날짜 잠금)가 같은 테이블에 있습니다. 전체 스캔·날짜 조회 때 걸러야 합니다.

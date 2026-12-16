@@ -7,16 +7,9 @@
 | 컴포넌트 | 방식 |
 |----------|------|
 | `crawler/`, `contests/2026/` | Terraform app 스택(zip) — main 에 머지하면 CD 가 배포. 아래 「머지 = 배포」 · 「크롤러 · 2026 공모전 파서」 |
-| `contests/2025/contest_detail_parser/` | Docker 이미지(옛 스택, 2026-10-12 수집 종료) |
-| `contests/2026/` (수집기·팬아웃·파서·적재·상태 머신·스케줄) | `bash contests/2026/deploy.sh [infra\|code\|orchestration\|schedule\|alarm]` — 파서는 이미지, 나머지는 zip. 버전은 git 태그 `contest2026-vX.Y.Z`, `code` 가 이미지 태그·Lambda 설명에 남긴다 |
-| `data-pipeline/`, `contests/2025/contest_id_collector/` | zip 배포 (`package/`에 의존성 벤더링) |
+| `data-pipeline/` | Terraform app 스택(zip) — 머지하면 CD 가 배포. `infra/scripts/build.py` 가 묶는다 |
 | `webapp/backend/` | Lambda `readerboard-web-api`(Mangum, zip) — 머지하면 CD 가 배포(app 스택) |
 | `webapp/frontend/` | 머지하면 CD 가 배포(`build` 잡이 빌드 → `deploy` 잡이 S3 → CloudFront `/index.html` 무효화) |
-
-> **Terraform 전환일까지의 파이프라인 긴급 수정**: 이 변경(리소스 이름을 환경 변수로 받는 코드, 상태 머신 정의의 `${...}` 템플릿화)을 머지한 뒤로 main 의 파이프라인 코드는
-> 옛 Lambda·옛 배포 절차(`deploy.sh`, 이미지 푸시)와 맞지 않습니다. 옛 Lambda 는 전환일까지 이 변경 직전 커밋의 코드로 돌므로, 그 사이 긴급 수정은 **`9f29ef9`(이 브랜치 직전의 main 머지 커밋)에서 빌드**해 배포하세요. 지금 판의 `contests/2026/deploy.sh` 는 `ALLOW_LEGACY_DEPLOY=1` 없이는 멈춥니다(`9f29ef9` 판에는 이 장치가 없습니다).
->
-> `scripts/` 의 기본값은 이제 새 `readerboard-*` 리소스를 가리킵니다. 전환일까지 옛 리소스에 쓰려면 옛 이름을 명시해서 넘기거나 `9f29ef9` 의 스크립트를 쓰세요.
 
 ## 머지 = 배포 (CD, 2026-12-09)
 
@@ -45,41 +38,30 @@ main 에 머지(push)하면 `.github/workflows/ci.yml` 이 테스트 뒤 배포�
   requests 로그인이 `LoginFailed` 로 끝나면 상태 머신(`GetRankingWithBrowser`)이 이 함수로 다시 받고 Discord 에 멘션으로 알립니다. 다시 빌드하지 않습니다.
   경로 확인: 상태 머신 `readerboard-daily` 를 `{"test_mode": true, "fail_login": true}` 로 실행 → `TestRunDone`, 알림 1건(시험 표시). 쓰기는 없습니다.
 
-## zip 배포 (data-pipeline 등)
+## 적재 · consolidate · 검색 동기화 (zip)
 
-```bash
-cd data-pipeline
-zip -r data_ingestion_lambda.zip data_ingestion.py tag_stats.py package/   # tag_stats.py 빠지면 import 오류로 적재 전체가 멈춘다
-```
+`data-pipeline/` 과 `crawler/consolidate_data.py` 도 CD 가 `infra/scripts/build.py` 로 묶어 올립니다. 묶음 목록(`PACKAGES`)이 각 zip 의 파일을 정합니다.
 
-**consolidate 는 `raw_store.py` 와 `zstandard` 가 함께 들어가야 합니다** (원본 묶음 압축).
-`zstandard` 는 C 확장이라 Lambda 런타임에 맞는 휠을 받아야 합니다:
+- `readerboard-daily-ingest` 는 `data_ingestion.py` 와 `tag_stats.py` **둘 다** 있어야 합니다(`tag_stats.py` 가 빠지면 import 오류로 적재 전체가 멈춘다).
+- `readerboard-daily-consolidate` 는 `raw_store.py` 와 `zstandard` 가 함께 들어가야 합니다(원본 묶음 압축). `zstandard` 는 C 확장이라
+  Lambda 런타임(x86_64)에 맞는 휠을 `build.py` 가 받아 묶습니다(`pins`, `platform`).
 
-```bash
-mkdir -p /tmp/cdpkg && cp crawler/consolidate_data.py crawler/raw_store.py /tmp/cdpkg/
-pip install --target /tmp/cdpkg --platform manylinux2014_x86_64 \
-  --python-version 3.13 --only-binary=:all: zstandard
-(cd /tmp/cdpkg && zip -r /tmp/consolidate.zip . -x "*/__pycache__/*")
-aws lambda update-function-code --function-name np-trend-crawler-consolidate-data \
-  --zip-file fileb:///tmp/consolidate.zip
-```
+## 웹 (백엔드 · 프론트)
 
-## 웹 (백엔드 · 프론트) — web-v2.0.0 부터
+main 에 머지하면 CD 가 백엔드(app) → 프론트(web) 순서로 올린다(새 백엔드가 먼저 있어야 새 화면이 부르는 API 가 있다). 태그는 걸지 않는다.
+웹 리소스는 `infra/app/web.tf` 가 관리한다. 로컬에서 plan 을 볼 때 처음 한 번 `make -C infra init STACK=app`(과 프론트용 `STACK=data`).
 
-main 에 합친 뒤 태그(`web-vX.Y.Z`)를 걸고, 백엔드 → 프론트 순서로 올린다(새 백엔드가 먼저 있어야 새 화면이 부르는 API 가 있다).
-2026-12 Terraform 이전(2단계)부터 웹 리소스는 `infra/app/web.tf` 가 관리한다. 처음 한 번 `make -C infra init STACK=app`(과 프론트용 `STACK=data`).
-
-**백엔드** — Lambda `readerboard-web-api`(zip, Python 3.13, arm64, 핸들러 `api.main.handler`). `make -C infra apply STACK=app` 이
-`webapp/backend/api/*.py` 와 `requirements.lambda.txt` 의 arm64 휠을 묶어(`infra/scripts/build.py`) 올린다 — plan 에 `module.web_api` 만 바뀌는지 보고 승인한다.
-함수 설명에는 묶음 해시가 찍힌다(손으로 `--description` 을 바꾸면 다음 apply 가 되돌린다).
+**백엔드** — Lambda `readerboard-web-api`(zip, Python 3.13, arm64, 핸들러 `api.main.handler`). CD 의 app 배포가
+`webapp/backend/api/*.py` 와 `requirements.lambda.txt` 의 arm64 휠을 묶어(`infra/scripts/build.py`) 올린다 — PR 의 plan 댓글에 `module.web_api` 만 바뀌는지 본다.
+함수 설명에는 묶음 해시가 찍힌다(손으로 `--description` 을 바꾸면 다음 배포가 되돌린다).
 - 환경 변수도 Terraform 이 넣는다(`infra/app/web.tf`): 테이블 이름, `HIDE_ADULT_CONTENT=true`, 수상작 ID.
-  **수상작 ID 는 SSM `/readerboard/web/award-ids`**(String, JSON `{"GRAND_PRIZE_IDS_2026": "id,id", ...}`)에서 읽는다 — 값을 바꾼 뒤 `make -C infra apply STACK=app`.
-  함수 환경 변수를 콘솔에서 고치지 않는다(다음 apply 가 되돌린다). 로컬 실행은 `webapp/backend/.env`.
+  **수상작 ID 는 SSM `/readerboard/web/award-ids`**(String, JSON `{"GRAND_PRIZE_IDS_2026": "id,id", ...}`)에서 읽는다 — 값을 바꾼 뒤 다음 배포(머지, 급하면 비상 apply)가 함수 환경 변수에 반영한다.
+  Lambda 설정(환경 변수 · 메모리 · 제한 시간)을 콘솔에서 바꾸지 않는다(다음 배포가 되돌린다). 로컬 실행은 `webapp/backend/.env`.
 
 API Gateway(REST `33jdh3age1` `readerboard-web-api`, 스테이지 `prod`)는 API 키를 요구하고 CloudFront 가 원본 헤더 `x-api-key` 로 키 `readerboard-web` 을 붙인다 — 직접 부르면 403.
 사용량 계획 `readerboard-web`(초당 10 · 순간 20 · **월 1만 건**)은 비용 상한으로 일부러 둔 값이다(넘으면 그달 API 가 429 — 추세를 보고 조정).
 
-**워머** — Lambda `readerboard-web-warmer`(`utils/lambda_warmer.py`, 백엔드와 같이 `make -C infra apply STACK=app`), 스케줄 `web-warmer`(그룹 `readerboard`, 5분마다).
+**워머** — Lambda `readerboard-web-warmer`(`utils/lambda_warmer.py`, 백엔드와 같이 app 배포), 스케줄 `web-warmer`(그룹 `readerboard`, 5분마다).
 키 `readerboard-warmer`(사용량 계획 `readerboard-warmer`, 일 300건 — 5분 핑 288건이 다 쓴다) 값을 SSM `/readerboard/web/warmer-key` 에서 읽는다.
 키를 못 읽으면 핑을 보내지 않은 채 호출은 200 으로 끝나고 오류는 CloudWatch 로그에만 남는다(워밍이 조용히 멈춰 콜드 스타트가 돌아온다).
 
@@ -106,21 +88,20 @@ CD 는 `SKIP_BUILD=1` 로 `build` 잡이 만든 `dist` 를 올린다. 로컬에�
 
 **부하 테스트(2026-10-18, k6 · 서울 한 곳)** — 결과는 DECISIONS 같은 날 항목. 다시 할 때: 시험 IP 를 IP 세트로 만들어 web ACL 맨 앞에 허용 규칙으로
 잠깐 넣는다(안 넣으면 5분 1,000건에서 막힌다), 끝나면 규칙과 IP 세트를 지운다. 원본 시험은 매번 다른 주소(캐시 불가)로 — API 월 한도를 쓴다.
-web ACL 은 Terraform 이 관리하므로 시험 중에는 `apply STACK=app` 을 하지 않는다(손으로 넣은 규칙을 지운다).
+web ACL 은 Terraform 이 관리하므로 시험 중에는 배포(머지)를 하지 않는다(손으로 넣은 규칙을 지운다).
 
 ## 재배포 체크리스트
 
 - [ ] **백엔드 · 프론트 · 크롤러 · 파서 · Terraform 변경** → PR 을 머지하면 CD 가 배포한다. 머지 뒤 `gh run watch` 로 deploy 잡 끝까지(수집 시간이면 기다린다).
-- [ ] **적재 로직(`data_ingestion.py`·`tag_stats.py`) 변경** → zip 재생성(두 파일 모두) → Lambda 갱신.
 - [ ] 스코어링/집계 로직을 바꿨다면 과거 데이터와의 호환성 확인.
 
 ## 원본 HTML 레이어 (ELT)
 
 | Lambda | 환경변수 | 값 |
 |---|---|---|
-| `np-trend-crawler-get-novel-data` | `RAW_HTML_BUCKET` | 원본 버킷 |
-| `np-trend-crawler-consolidate-data` | `RAW_HTML_BUCKET` | 같은 버킷 |
-| (공모전 파서 — 2026부터) | `RAW_HTML_BUCKET`, `CONTEST_YEAR` | |
+| `readerboard-daily-get-novel-data` | `RAW_HTML_BUCKET` | 원본 버킷 |
+| `readerboard-daily-consolidate` | `RAW_HTML_BUCKET` | 같은 버킷 |
+| `readerboard-contest-2026-parser` | `RAW_HTML_BUCKET`, `CONTEST_YEAR` | |
 
 - **비워 두면 원본 적재를 건너뜁니다** — 기존 동작 그대로라 되돌리기 수단이기도 합니다.
 - 원본 버킷에는 **S3 트리거를 달지 마세요.** 자동 소비자가 없고(재파싱은 수동), 달면
@@ -132,40 +113,37 @@ web ACL 은 Terraform 이 관리하므로 시험 중에는 `apply STACK=app` 을
 - `data_ingestion` 의 S3 트리거에는 접미사 필터가 없어도 됩니다 — 코드가 확장자로
   거릅니다. 다만 파일명이 `YYYY-MM-DD` 가 아니면 날짜별 집계를 건너뜁니다.
 
-배포 순서: **`data_ingestion` 먼저**(`.jsonl` 읽기 추가) → `consolidate`(`.jsonl` 쓰기)
-→ 크롤러 이미지. 반대로 하면 그날 적재가 빕니다.
+형식을 바꿀 때의 순서: **`data_ingestion` 먼저**(`.jsonl` 읽기 추가) → `consolidate`(`.jsonl` 쓰기)
+→ 크롤러. 반대로 하면 그날 적재가 빕니다. 한 번의 배포는 셋을 함께 올리므로, 이런 변경은 PR 을 나눠 이 순서로 머지합니다.
 
-## 큐 purge (두 파이프라인 공통)
+## 큐 purge
 
 purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQueue`)에서 하고, 곧바로
 **Wait 65초**를 둡니다. purge 는 끝나는 데 최대 60초가 걸리고 그 사이 보낸 메시지를 지울 수
 있습니다(AWS 문서가 60초 대기를 권장). 2026-09-11 공모전이 이 때문에 작업 599건을 잃었습니다.
 근거는 DECISIONS.md 「purge 는 상태 머신에서, 60초 기다린 뒤 보낸다」.
 
-- 상태 머신 실행 역할 `NpTrendCrawlerStepFunctionExecutionRole` 에 세 큐에 대한
-  `sqs:PurgeQueue` 권한이 있어야 합니다(인라인 정책 `PurgePipelineQueues`).
-- **배포 순서: 상태 머신 먼저 → Lambda 나중.** 상태 머신만 바뀐 동안에는 옛 Lambda 가 한 번 더
-  purge 할 뿐 지금과 같습니다. 반대로 Lambda 가 먼저 바뀌면 그 사이 실행은 큐를 전혀 비우지
-  않아 전날 결과가 섞입니다.
-- 데일리 purge 제거는 crawler 이미지 변경입니다 — 위의 "Lambda 두 개 갱신"을 지키세요.
+- 상태 머신 실행 역할(`readerboard-daily-sfn`)의 인라인 정책 `pipeline` 에 큐 `readerboard-daily-details` 에 대한
+  `sqs:PurgeQueue` 권한이 있어야 합니다(`infra/app/daily.tf`).
+- purge 는 상태 머신 정의의 첫 단계이므로 Lambda 코드와 무관하게 상태 머신 배포로 바뀝니다. purge 를 Lambda 로 되돌리지 마세요.
 
 ## 실패 알림 (Discord 멘션 + 이메일)
 
 **즉시 알림은 Discord**(NovelFlow 서버, 실패·ALARM 은 본인 멘션), **기록은 이메일**(SNS 토픽
-`np-trend-crawler-failure-notifications`)입니다. Gmail 앱 푸시는 필터를 걸어도 오지 않아 즉시
+`readerboard-alerts`)입니다. Gmail 앱 푸시는 필터를 걸어도 오지 않아 즉시
 알림 수단에서 뺐습니다.
 
 | 리소스 | 잡는 것 | 보내는 곳 |
 |---|---|---|
-| EventBridge 규칙 `novelflow-pipeline-failure` | 두 상태 머신의 `FAILED`·`TIMED_OUT`·`ABORTED` | Discord(멘션) + 이메일 |
-| 알람 `novelflow-daily-no-success-26h`, `novelflow-contest-no-success-26h` | `ExecutionsSucceeded` 가 26시간 연속 0 — **실행 자체가 없는 날**(스케줄 비활성·시작 실패)까지 | 이메일(알람 액션) + Discord(아래 규칙) |
-| 알람 `np-trend-crawler-dlq-alarm` (기존) | 스케줄러가 데일리 상태 머신을 시작하지 못해 DLQ 에 남김(그날 수집이 아예 안 돌았을 수 있음) | 이메일 + Discord |
-| EventBridge 규칙 `novelflow-alarm-state` | 위 세 알람의 상태 변경 | Discord — ALARM 은 멘션, ALARM→OK 는 멘션 없이, 그 외(생성 직후 등)는 보내지 않음 |
+| EventBridge 규칙 `readerboard-pipeline-failure` | `readerboard-` 로 시작하는 상태 머신의 `FAILED`·`TIMED_OUT`·`ABORTED` | Discord(멘션) + 이메일 |
+| 알람 `readerboard-daily-no-success-26h`, `readerboard-contest-2026-no-success-26h` | `ExecutionsSucceeded` 가 26시간 연속 0 — **실행 자체가 없는 날**(스케줄 비활성·시작 실패)까지 | 이메일(알람 액션) + Discord(아래 규칙) |
+| 알람 `readerboard-daily-schedule-dlq` | 스케줄러가 데일리 상태 머신을 시작하지 못해 DLQ 에 남김(그날 수집이 아예 안 돌았을 수 있음) | 이메일 + Discord |
+| EventBridge 규칙 `readerboard-alarm-state` | 이름이 `readerboard-` 로 시작하는 알람 전부의 상태 변경 | Discord — ALARM 은 멘션, ALARM→OK 는 멘션 없이, 그 외(생성 직후 등)는 보내지 않음 |
 
-### Discord 알림 Lambda `novelflow-discord-notify`
+### Discord 알림 Lambda `readerboard-notify`
 
-코드 `utils/discord_notify.py`(표준 라이브러리만, 파일 하나). 역할 `novelflow-discord-notify-role`
-(로그 권한만). 환경변수 `DISCORD_WEBHOOK_URL`(비밀 — 커밋 금지), `DISCORD_MENTION_USER_ID`.
+코드 `utils/discord_notify.py`(표준 라이브러리만, 파일 하나). 역할은 모듈이 만든다
+(로그 권한 + 웹훅 SSM 읽기). 웹훅은 SSM `/readerboard/discord/webhook-url`(비밀 — 커밋 금지), 멘션 대상은 SSM `/readerboard/discord/mention-user-id`.
 
 - **알림은 카드(embed) 한 장**입니다 — 색 띠(빨강 실패 · 주황 확인 필요 · 파랑 참고 · 초록 해제 · 회색 시험), 제목
   `파이프라인 · 날짜 · 무슨 일`, 쉬운 말 설명, 원문 오류(인용), `👉 해야 할 일`. 파이프라인이 보내는 알림은
@@ -178,39 +156,52 @@ purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQu
   버립니다. 비동기 호출이라 어디에도 실패가 남지 않습니다(성인작 0편 멘션 포함). 알림 Lambda 를 되돌릴 때도 같은 이유로 조심하세요.
 - **자동화 메시지(CI/CD 등)도 이 Lambda 로 보냅니다.** 입구를 하나로 모읍니다. 텍스트(`content`)도 그대로 받습니다.
 
-      aws lambda invoke --function-name novelflow-discord-notify --cli-binary-format raw-in-base64-out \
+      aws lambda invoke --function-name readerboard-notify --cli-binary-format raw-in-base64-out \
         --payload '{"content":"배포 완료: crawler 1.5.0","mention":false}' /dev/stdout
 
   멘션이 필요한 일에만 `"mention": true`. 채널을 멘션 알림만 받도록 해 두었으므로 멘션을 남발하면
   실패 알림의 신호가 흐려집니다.
 - 멘션은 `allowed_mentions` 로 지정 사용자 한 명만 허용 — 원인 문자열에 `@everyone` 이 섞여도 무시됩니다.
-- **Terraform 이전 중(2단계 이름 변경) 주의: 지금의 `utils/discord_notify.py` 는 새 Lambda `readerboard-notify` 용입니다.**
-  PR 머지 → `make -C infra apply STACK=app` 으로 배포하며, **옛 `novelflow-discord-notify` 에는 올리지 마세요.** 옛 함수는
-  옛 코드·환경변수(`DISCORD_WEBHOOK_URL`)를 4단계 삭제 때까지 그대로 두며(옛 파이프라인이 3단계 전환 전까지 직접 호출),
-  새 코드를 올리면 `DISCORD_WEBHOOK_PARAM`·SSM 권한이 없어 호출마다 KeyError 로 알림이 조용히 사라집니다.
-  웹훅은 SSM `/readerboard/discord/webhook-url` 에서 바꾸고, 컨테이너마다 값을 캐시하므로 함수의 다음 콜드 스타트부터 적용됩니다.
-  (아래 환경변수·코드 갱신 설명은 옛 함수 기준이며 문서 전면 개정(Task 17)에서 고칩니다.)
-- 옛 함수의 웹훅 교체는 환경변수 `DISCORD_WEBHOOK_URL` 만 바꾸면 됩니다. 로그(30일 보존)에는 URL 을 남기지 않습니다.
+- 웹훅은 SSM `/readerboard/discord/webhook-url` 에서 바꾸고, 컨테이너마다 값을 캐시하므로 함수의 다음 콜드 스타트부터 적용됩니다. 로그(365일 보존)에는 URL 을 남기지 않습니다.
 
-- 규칙이 토픽에 게시하려면 토픽 정책의 `AllowNovelFlowFailureRule` 문장이 필요합니다(이 규칙 ARN 으로 한정).
+- 규칙이 토픽에 게시하려면 토픽 정책의 `PipelineFailureRule` 문장이 필요합니다(이 규칙 ARN 으로 한정).
 - **실패 이벤트만으로는 부족합니다.** 실행이 시작되지 않으면 실패 이벤트도 없습니다 — 성공 부재 알람이 그 빈틈을 덮습니다.
-- 상태 머신 이름을 바꾸면 규칙 패턴의 `stateMachineArn` 과 알람 차원도 같이 바꾸세요. 안 바꾸면 **조용히 감시가 끊깁니다.**
+- 규칙은 이름 접두 `readerboard-`(상태 머신 · 알람)로 잡습니다. 새 상태 머신 · 알람도 이 접두면 자동으로 걸리고, 접두 밖 이름은 **조용히 감시에서 빠집니다.** 알람의 차원(상태 머신 이름)을 바꿀 때도 같이 맞추세요.
 - 알림 경로 점검: Fail 상태 하나짜리 임시 상태 머신을 만들어 규칙 패턴에 잠시 넣고 실행 → 메일 확인 → 되돌리고 삭제.
   운영 상태 머신으로 시험하지 마세요(큐를 purge 합니다).
 
 ## 설정 / 시크릿
 
-> 현재 AWS 리소스 식별자는 기존 프로젝트명인 `NP-Trend`/`np-trend`를 유지합니다(웹은 2026-12 Terraform 이전으로 `readerboard-*`). 코드의 식별자를 변경하려면 Parameter Store, ECR, Lambda 및 Step Functions 리소스를 함께 마이그레이션해야 합니다.
+> AWS 리소스 이름은 모두 `readerboard-*` 입니다(예외: WAF ACL `novelflow-web-plan`, 옛 로그 그룹 — 아래 「옛 리소스 정리」). 값은 코드 · Terraform 에 두지 않고 SSM 에 둡니다(값은 문서에 적지 않는다).
 
-- 노벨피아 로그인: AWS Parameter Store `/NP-Trend/NOVELPIA_ID`, `/NP-Trend/NOVELPIA_PASS`.
-- 공모전 스캔 상태: `/NP-Trend/Contest2025/LastCheckedID`, `/NP-Trend/Contest2025/RecheckIDs`.
+| SSM 매개변수 | 쓰임 |
+|---|---|
+| `/readerboard/novelpia/id` · `/readerboard/novelpia/password` | 노벨피아 로그인(데일리 get-ranking) |
+| `/readerboard/daily/auth-cookies` (SecureString) | 로그인 쿠키 — get-ranking 이 쓰고 버전만 상태 머신으로 넘긴다 |
+| `/readerboard/discord/webhook-url` · `/readerboard/discord/mention-user-id` | 알림 웹훅 · 멘션 대상 |
+| `/readerboard/alerts/email` | 이메일 알림 주소(SNS 구독) |
+| `/readerboard/algolia/admin-key` · `/readerboard/algolia/usage-key` | 색인 갱신(쓰기 키) · 사용량 조회 키 |
+| `/readerboard/web/award-ids` · `/readerboard/web/warmer-key` | 수상작 ID(JSON) · 워머 API 키 |
+
+- **값 갱신:** `aws ssm put-parameter --name <이름> --type <String|SecureString> --overwrite --value ...`(값은 셸 기록에 남기지 않게 파일 · 표준입력으로). 함수는 컨테이너마다 값을 캐시하므로 다음 콜드 스타트부터 적용된다.
+  환경 변수로 들어가는 값(`mention-user-id`, `alerts/email`, `award-ids`)은 Terraform 이 plan 때 읽으므로 다음 배포(머지)가 반영한다.
+- 매개변수 자체는 Terraform 이 만들지 않는다(값을 상태 파일에 두지 않으려는 것). 새 매개변수가 필요하면 만든 뒤 이 표에 더하고 권한은 `infra/` 에서 준다.
 - 백엔드 수상작 ID: 운영은 SSM `/readerboard/web/award-ids`(위 「웹」), 로컬은 환경변수(`webapp/backend/.env.example` 참고).
 - 프론트: `VITE_API_BASE_URL`, Algolia 키 (`webapp/frontend/.env.example` 참고).
 
-## 연재 기록 (NovelFlowEpisodeHistory)
+## 옛 리소스 정리 (2026-12-16)
+
+Terraform 이전이 끝나(전환 2026-12-09, 7일 E2E 통과) 옛 리소스를 `infra/scripts/retire_legacy.py --execute` 로 지웠다(135건). 결정은 DECISIONS 2026-12-16.
+
+- 옛 테이블 4개의 마지막 백업 `final-2026-12-16`(약 1.2GB)이 남아 있다 — **2027-01-15 이후 삭제**한다(`aws dynamodb delete-backup`).
+- 옛 로그 그룹 25개는 조사용으로 남기고 보존 365일을 걸어 두었다(스스로 만료된다). WAF ACL `novelflow-web-plan` 과 그 지표 이름도 옛 이름 그대로다(위 「웹」).
+- 관리자 IAM 사용자는 `readerboard-admin`(옛 `NP-Trend`)이다.
+- 옛 배포 스크립트(`contests/2026/deploy.sh` · `scripts/setup_episode_history.sh`)는 지웠다. 이전 도구(`infra/scripts/migrate_tables.py` · `copy_params.py` · `retire_legacy.py`)는 기록으로만 남아 있고 다시 돌리지 않는다.
+
+## 연재 기록 (`readerboard-episode-history`)
 
 작품별 회차 업로드 이력(설계 `docs/superpowers/specs/2026-10-05-episode-upload-history-design.md`). 키 `NovelId`, 데일리·2026 공모전 공용.
-- 만들기·권한: `bash scripts/setup_episode_history.sh`(크롤러 Lambda 역할 읽기·쓰기, 웹 API 역할 읽기). 여러 번 돌려도 같다.
+- 테이블(`readerboard-episode-history` · `readerboard-episode-checks`)과 권한은 Terraform(data · app 스택)이 만든다.
 - 백필: `python scripts/backfill_episode_history.py`(로컬, 결과 `review/episode-history/<날짜>/`) → `python scripts/load_episode_history.py --src … --dry-run` → 실제 적재.
   2026-10-05 백필 6,401편(데일리 3,693 · 2026 공모전 2,708, 2025 제외)을 적재했다. 목록 원본은 원본 버킷 `episode-history/backfill-2026-10-05/`.
 - 증분: 데일리 get-novel-data(`crawler-v1.7.0`~)가 순위권 작품을, 2026 파서(`contest2026-v1.1.0`~)가 전 작품을 수집 때마다 마지막 확인일까지 받아 병합한다.
@@ -230,18 +221,18 @@ purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQu
 
 ## 스케줄 (EventBridge, KST)
 
-- 데일리 랭킹 파이프라인: 매일 21:00 — 스케줄 입력 `{"target_novel_count": 500, "scheduled": true}`. `scheduled` 가 있는 실행만
-  `RUN_LOCK#<KST 날짜>`(NovelRanks, Date=`LOCK`)를 잡아 중복 전달을 건너뛴다. **손으로 다시 돌릴 때는 `scheduled` 를 빼면 된다**(잠금 없음).
+- 데일리 랭킹 파이프라인: 매일 21:00(스케줄러 그룹 `readerboard` 의 `daily`, 상태 머신 `readerboard-daily`) — 스케줄 입력 `{"target_novel_count": 500, "scheduled": true}`. `scheduled` 가 있는 실행만
+  `RUN_LOCK#<KST 날짜>`(`readerboard-daily-ranks`, Date=`LOCK`)를 잡아 중복 전달을 건너뛴다. **손으로 다시 돌릴 때는 `scheduled` 를 빼면 된다**(잠금 없음).
   실패하면 상태 머신이 60초 뒤 purge 부터 **한 번 자동 재실행**한다(복구하면 멘션 없는 알림). **21:15 KST 이후 시작하는 시도는
   `LateRunRefused` 로 거절**된다 — 그 뒤엔 그날을 다시 받을 수 없다(결정 2026-10-04). 시험은 `{"test_mode": true}`(목록만 받고 쓰기·purge·잠금 없음),
   재시도 경로 시험은 여기에 `"fail_first_attempt": true`.
-  로그인 쿠키는 get-ranking 이 SSM SecureString `/NP-Trend/AUTH_COOKIES` 에 쓰고 버전만 넘긴다 — 크롤러 이미지와 두 상태 머신
-  (NpTrendCrawlerWorkflow·NpTrendCrawlerExpressWorkflow)은 함께 바꿔야 한다(필드 `auth_cookies_version`).
-- 2025 공모전 파이프라인: 매일 14:00 이었다 — **2026-10-12 수집 종료**(스케줄 `RunContestDataPipelineDaily` 비활성, 성공 부재 알람 삭제). 데이터·화면은 그대로 남는다.
-- 2026 공모전(이름은 `NovelFlowContest2026*`):
-  - 준비 실행 `NovelFlowContest2026Prep`: 매일 11:30·23:30 — 수집기 Lambda 직접 호출(`mode: prep`). 새 번호 훑기 + 재확인(짝수 번호 = 오전, 홀수 = 밤) + 새 작가의 다른 작품.
-    **예선 마감(10/29 23:59) 뒤 꺼 두었다(2026-10-30, `--state DISABLED`)** — 새 참가작이 없다. 다시 켜려면 `deploy.sh` 의 `--state` 를 바꿔 `schedule` 로 올린다.
-  - 본 수집 `NovelFlowContest2026Daily`: 매일 00:00 → `NovelFlowContest2026DMapWorkflow`(기록 날짜 = 실행 시작 − 12시간). 날짜 잠금 `RUN_LOCK#{date}` 로 중복 전달을 건너뛴다.
+  로그인 쿠키는 get-ranking 이 SSM SecureString `/readerboard/daily/auth-cookies` 에 쓰고 버전만 넘긴다 — 크롤러 zip 과 두 상태 머신
+  (`readerboard-daily` · `readerboard-daily-details`)은 함께 바꿔야 한다(필드 `auth_cookies_version`).
+- 2025 공모전 파이프라인: 매일 14:00 이었다 — **2026-10-12 수집 종료**, 그 스케줄 · Lambda · 상태 머신 · 큐는 2026-12-16 에 지웠다. 데이터(`readerboard-contest-2025` 테이블)·화면은 그대로 남는다.
+- 2026 공모전(상태 머신 `readerboard-contest-2026`, 스케줄은 그룹 `readerboard` 안):
+  - 준비 실행 `contest-2026-prep`: 매일 11:30·23:30 — 수집기 Lambda 직접 호출(`mode: prep`). 새 번호 훑기 + 재확인(짝수 번호 = 오전, 홀수 = 밤) + 새 작가의 다른 작품.
+    **예선 마감(10/29 23:59) 뒤 꺼 두었다(2026-10-30, `--state DISABLED`)** — 새 참가작이 없다. 다시 켜려면 `infra/app/contest2026.tf` 의 `state` 를 `ENABLED` 로 바꾸는 PR(콘솔에서 켜면 다음 배포가 다시 끈다).
+  - 본 수집 `contest-2026-daily`: 매일 00:00 → 상태 머신 `readerboard-contest-2026`(기록 날짜 = 실행 시작 − 12시간). 날짜 잠금 `RUN_LOCK#{date}` 로 중복 전달을 건너뛴다.
     **2026-10-31 00:00 부터 입력 `{"skip_discovery": true}`** — 번호 훑기 없이 10/30 00:00 실행이 쓴 목록(5,439편)만 받는다. 노벨피아 표시 수와 견주지도 않는다.
   - **수집은 공모전 일정에 맞춰 사람이 끝낸다**(약 1년 가정) — 스케줄에 종료일을 걸지 않는다. 끝낼 때는 아래 「공모전 수집 종료」.
   - SQS 판은 2026-10-04 삭제했다(DMap 판만 남음).
@@ -251,20 +242,23 @@ purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQu
   - **받기는 끝났는데 적재가 실패한 날**: 원본 재계산 `{"reprocess": true, "target_date": "YYYY-MM-DD"}`(마감 없음). 먼저 `"dry_run": true` 로
     운영 행과 견준다. 원본에 없는 작품이 자정 기대 목록의 2%를 넘으면 `ReprocessIncomplete` — 확인했으면 `"accept_partial": true`.
     장부는 `failures/{date}-reprocess.json`. 2026-10-04 이전 원본에는 회차 조회수가 없어 잔류율이 비어 나온다.
+  - **2026-12-09 버킷 복사의 영향:** 복사가 12-09 이전 객체의 S3 `LastModified` 를 복사 시각으로 되돌렸다. ① 2026-10-02 이전 원본 줄에는 `crawled_at` 이 없어
+    그 날짜들의 `reprocess` 는 `ReprocessIncomplete` 로 멈춘다 — 조용히 틀린 값을 쓰지 않고 크게 멈추는 쪽이다. ② 자정 실행 선택(`_midnight_reference`)에 후보가 여럿이던
+    8개 날짜(10-02 · 03 · 04 · 05 · 07 · 08 · 11 · 29)는 원래 고른 값과 같게 고르는 것을 실측으로 확인했다(2026-12-16).
   - 그림자 실행(쓰기 없음): `{"skip_discovery": true, "raw": false, "dry_run": true, "target_date": "YYYY-MM-DD"}`, 재실행 경로 시험은 `"fail_first_attempt": true` 추가.
   - 매일의 결과·결손 장부: 상태 버킷 `failures/{date}.json`. 결손이 있으면 Discord 로 멘션 없는 경고, 실패는 멘션.
 
-## 알람 (CloudWatch → 이메일 + Discord `novelflow-alarm-state`)
+## 알람 (CloudWatch → 이메일 + Discord `readerboard-alarm-state`)
 
 | 알람 | 무엇을 잡나 |
 |---|---|
-| `novelflow-daily-no-success-26h` / `novelflow-contest-2026-no-success-26h` (2025 것은 수집 종료와 함께 2026-10-12 삭제) | 하루 넘게 성공한 실행이 없음 — 실행 자체가 시작되지 않은 날까지. 시험 실행의 성공도 성공으로 센다 |
-| `np-trend-crawler-dlq-alarm` | 데일리 예약 실행이 시작되지 못해 스케줄러 DLQ 에 남음 |
-| `novelflow-contest-2026-collector-errors` | 2026 ID 수집기(준비 실행·자정) 오류 — 2026-10-30 부터 수집기가 돌지 않아 '데이터 부족'이 정상 |
-| `novelflow-daily-ingestion-errors` | 데일리 적재 Lambda 오류 — S3 트리거(비동기)는 2번 재시도 뒤 조용히 버리고, 상태 머신은 이미 성공이라 실패 알림이 없다 |
+| `readerboard-daily-no-success-26h` / `readerboard-contest-2026-no-success-26h` (2025 것은 수집 종료와 함께 2026-10-12 삭제) | 하루 넘게 성공한 실행이 없음 — 실행 자체가 시작되지 않은 날까지. 시험 실행의 성공도 성공으로 센다 |
+| `readerboard-daily-schedule-dlq` | 데일리 예약 실행이 시작되지 못해 스케줄러 DLQ 에 남음 |
+| `readerboard-contest-2026-collector-errors` | 2026 ID 수집기(준비 실행·자정) 오류 — 2026-10-30 부터 수집기가 돌지 않아 '데이터 부족'이 정상 |
+| `readerboard-daily-ingest-errors` | 데일리 적재 Lambda 오류 — S3 트리거(비동기)는 2번 재시도 뒤 조용히 버리고, 상태 머신은 이미 성공이라 실패 알림이 없다 |
 
-`novelflow-alarm-state` 규칙은 알람 ARN 목록을 패턴으로 가진다 — `put-rule` 은 패턴을 통째로 바꾸므로, 알람을 더할 때는 목록 전체를 다시 적는다
-(`contests/2026/deploy.sh` 의 `collector_alarm` 이 그 목록을 가진다). 데일리 성인작 0편 경고는 알람이 아니라 consolidate 가 알림 Lambda 를 직접 부른다.
+`readerboard-alarm-state` 규칙은 이름 접두 `readerboard-` 로 알람을 잡으므로(2026-12-09) 알람을 더해도 규칙을 고칠 일이 없다 — 이름만 접두를 지킨다.
+데일리 성인작 0편 경고는 알람이 아니라 consolidate 가 알림 Lambda 를 직접 부른다.
 
 ## 제시간 감시 (`readerboard-deadline-watch`, 2026-12-11)
 
@@ -274,15 +268,10 @@ purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQu
 손으로 확인: `aws lambda invoke --function-name readerboard-deadline-watch --payload '{"pipeline":"daily"}' --cli-binary-format raw-in-base64-out out.json`
 (끝난 밤이면 `notified: false`, 아니면 실제로 멘션이 간다).
 
-## 사용 한도 감시 (`novelflow-usage-watch`, 2026-10-18)
-
-> **Terraform 이전 중(2단계 이름 변경) 주의:** 지금의 `utils/usage_watch.py` 는 새 Lambda `readerboard-usage-watch` 용입니다
-> (식별자를 필수 환경변수로 받아 옛 환경에서는 import 때 죽습니다). PR 머지 → `make -C infra apply STACK=app` 으로 배포하고,
-> **옛 `novelflow-usage-watch` 에는 올리지 마세요**(4단계 삭제 전까지 옛 코드 유지). 웹훅은 SSM `/readerboard/discord/webhook-url`
-> 에서 바꾸며 함수의 다음 콜드 스타트부터 적용됩니다.
+## 사용 한도 감시 (`readerboard-usage-watch`, 2026-10-18)
 
 매일 09:30 KST 에 이번 달 AWS 지출(예산 계산값 · 월말 예상)과 정해진 한도들의 사용량을 Discord 로 보낸다(`utils/usage_watch.py`,
-스케줄러 `novelflow-usage-watch`). 한도의 50% · 80% · 100% 나 월말 전망이 한도를 넘으면 카드 색이 바뀐다(100% 는 멘션).
+스케줄 `usage-watch`(그룹 `readerboard`), 웹훅은 SSM `/readerboard/discord/webhook-url`). 한도의 50% · 80% · 100% 나 월말 전망이 한도를 넘으면 카드 색이 바뀐다(100% 는 멘션).
 감시 자체가 비용을 만들지 않게 무료 호출만 쓴다 — Cost Explorer(요청당 $0.01) 대신 Budgets, GetMetricData 대신 GetMetricStatistics.
 
 | 무엇 | 한도 | 넘으면 |
@@ -292,18 +281,18 @@ purge 는 Lambda 가 아니라 **상태 머신 첫 단계**(`aws-sdk:sqs:purgeQu
 | Algolia 무료 요금제 | 검색 요청 월 1만 · 레코드 5만(2026-08 축소) | 검색이 멈출 수 있음 |
 | AWS 프리 티어(전망 80%+) | 항목별 | 소액 청구 — 참고로만 싣고 이것만으로 알리지 않음(Step Functions 는 매달 넘음) |
 
-Algolia 는 사용량 조회 권한(usage ACL) 키가 SSM `/NovelFlow/ALGOLIA_USAGE_API_KEY`(SecureString)에 있어야 잰다 — 색인 갱신 Lambda 의
+Algolia 는 사용량 조회 권한(usage ACL) 키가 SSM `/readerboard/algolia/usage-key`(SecureString)에 있어야 잰다 — 색인 갱신 Lambda 의
 `ALGOLIA_ADMIN_API_KEY` 는 이름과 달리 쓰기 키라 그 권한도, 키를 만들 권한도 없다. Algolia 대시보드에서 usage 만 가진 키를 만들어 넣는다.
-예산: `NP-Trend-Monthly-Cost`($5) — 전망 80%, 실제 80% · 100% · 400%($20) 이메일.
+예산: `readerboard-monthly`($5) — 전망 80%, 실제 80% · 100% · 400%($20) 이메일.
 
 ## 공모전 수집 종료 (1년 원칙, 결정 2026-10-12)
 
 공모전 데이터는 **약 1년(그 공모전 일정)** 만 받는다 — 매년 새 공모전이 열리고, 끝난 공모전을 계속 받으면 쌓이기만 한다. 일정이 미리
 정해지지 않아 종료일을 걸지 않고, 끝낼 때 사람이 한다:
 
-1. 스케줄을 끈다 — `aws scheduler update-schedule ... --state DISABLED`(2026 은 `NovelFlowContest2026Daily`·`NovelFlowContest2026Prep` 둘 다).
+1. 스케줄을 끈다 — `aws scheduler update-schedule ... --state DISABLED`(2026 은 `contest-2026-daily`·`contest-2026-prep` 둘 다 — `infra/app/contest2026.tf` 의 `state` 를 `DISABLED` 로 바꾸는 PR. 콘솔에서 끄면 다음 배포가 다시 켠다).
 2. 그 공모전의 **성공 부재 알람을 지운다** — 남겨 두면 마지막 실행 26시간 뒤 ALARM 이 되어 Discord 멘션·이메일이 간다.
-   `deploy.sh` 의 `novelflow-alarm-state` 규칙 목록에서도 뺀다. 2026 은 `novelflow-contest-2026-no-success-26h`, `novelflow-contest-2026-collector-errors`.
+   2026 은 `readerboard-contest-2026-no-success-26h`, `readerboard-contest-2026-collector-errors`(`contest2026.tf` 에서 지우는 PR).
 3. 제시간 감시의 그 공모전 마감 알림을 뺀다 — 남겨 두면 매일 00:30 에 '시작되지 않음' 멘션이 간다. 2026 은 `infra/app/notify.tf`
    `aws_scheduler_schedule.deadline_watch` 의 `contest-2026` 항목을 지우는 PR.
 4. Lambda·상태 머신·큐는 지우지 않아도 돈이 들지 않는다(실행이 없으면 0). 데이터와 화면은 그대로 둔다.
@@ -332,7 +321,7 @@ Algolia 는 사용량 조회 권한(usage ACL) 키가 SSM `/NovelFlow/ALGOLIA_US
 
 스케줄이 고정인지 확인:
 
-    aws scheduler get-schedule --name run-np-trend-crawler-daily \
+    aws scheduler get-schedule --name daily --group-name readerboard \
       --query '{Expr:ScheduleExpression,TZ:ScheduleExpressionTimezone,Window:FlexibleTimeWindow}'
 
 `FlexibleTimeWindow.Mode`가 `OFF`여야 "고정 스케줄이라 실행 시각이 흔들리지 않습니다"가
@@ -342,9 +331,8 @@ Algolia 는 사용량 조회 권한(usage ACL) 키가 SSM `/NovelFlow/ALGOLIA_US
 
     export AWS_DEFAULT_REGION=ap-northeast-2
     arn=$(aws stepfunctions list-state-machines \
-      --query "stateMachines[?name=='NpTrendCrawlerWorkflow'].stateMachineArn" --output text)
-    # 리포의 정의 파일 이름은 NovelFlow* 지만 배포된 상태 머신 이름은 NpTrend* 다.
-    # 공모전: NpTrendContestDataPipelineMainWorkflow
+      --query "stateMachines[?name=='readerboard-daily'].stateMachineArn" --output text)
+    # 공모전: readerboard-contest-2026
     aws stepfunctions list-executions --state-machine-arn "$arn" --max-items 40 \
       --query 'executions[].{S:status,Start:startDate,Stop:stopDate}' --output json
 
