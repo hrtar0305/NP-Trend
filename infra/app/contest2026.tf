@@ -1,5 +1,5 @@
 # 2026 공모전 파이프라인(Distributed Map 판) — 3단계에서 옛 것 옆에 새로 만든다.
-# 설정은 인벤토리 §1 · §5 · §7 · §8 과 contests/2026/deploy.sh 그대로, 이름만 새것. 상태 머신 권한은 deploy.sh 의 인라인 정책 범위(버킷만 새것).
+# 설정은 인벤토리 §1 · §5 · §7 · §8 과 옛 `contests/2026/deploy.sh`(2026-12-16 삭제, git 기록) 그대로, 이름만 새것. 상태 머신 권한은 그 인라인 정책 범위(버킷만 새것).
 
 locals {
   contest_2026_bucket = "readerboard-contest-2026-${local.acct}"

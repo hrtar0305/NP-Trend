@@ -542,7 +542,7 @@ def test_drop_rehearsal_copy(self):                   # 태그 있음 + 보호 �
 - [ ] **Step 5: 확인** — `count` 4개 같음, 웹 API 직접 호출 다섯 개가 Task 10a Step 3 결과와 같음, 사이트 한 번.
   E2E(체크리스트 「전환일」): Step 1 에서 뜬 cut-old 와 같은 날짜로 `snapshot --target new --daily-date <그 데일리 날짜> --contest-date <그 공모전 날짜> --out <스크래치>/cut-new.json` → `compare cut-old.json cut-new.json` 이 **차이 없음**(같은 데이터를 옮겼으므로 최신 엔드포인트까지 같아야 한다)이고 `compare` 기준값도 차이 없음.
 - [ ] **Step 6: 첫 실행 지켜보기** — 21:00 `readerboard-daily`, 00:00 `readerboard-contest-2026` SUCCEEDED. 실패해 자동 재실행도 실패하면 마감(21:15 · D+1 00:30) 전에 옛 상태 머신을 손으로 돌리고(옛 스케줄은 켜지 않는다), 원인을 고친 뒤 「설계와 달라진 점」 4 대로 그 날짜 파일을 새 버킷으로 복사한다. 공모전은 원본 `contest/2026/<날짜>/` 와 함께 옛 상태 버킷의 `runs/<날짜>/`(자정 실행의 기대 목록 `expected.json` — 없으면 `reprocess_index` 가 `ReprocessIncomplete` 로 거절)도 새 상태 버킷으로 복사한 뒤 새 `reprocess`.
-- [ ] **Step 7: 전환 뒤 7일 매일 E2E** — 그림자 운영은 하지 않는다(Task 4b 결정 6). 매일 아침(공모전 01:00 이후) `snapshot --target new --out <스크래치>/<날짜>.json`(기본 날짜 = 새 파이프라인이 쓴 마지막 날) → `compare` 기준값이 차이 없음. 차이가 나면 체크리스트 「차이 읽는 법」대로 가른다. 7일 동안 차이 없으면 4단계로 간다.
+- [x] **Step 7: 전환 뒤 7일 매일 E2E** — 그림자 운영은 하지 않는다(Task 4b 결정 6). 매일 아침(공모전 01:00 이후) `snapshot --target new --out <스크래치>/<날짜>.json`(기본 날짜 = 새 파이프라인이 쓴 마지막 날) → `compare` 기준값이 차이 없음. 차이가 나면 체크리스트 「차이 읽는 법」대로 가른다. 7일 동안 차이 없으면 4단계로 간다.
 
 ### Task 17: 문서와 옛 배포 스크립트 정리
 
@@ -550,9 +550,9 @@ def test_drop_rehearsal_copy(self):                   # 태그 있음 + 보호 �
 - Modify: `docs/OPERATIONS.md`(배포 절 → "머지 → `make apply`", 크롤러 · zip · 웹 절을 Makefile 명령으로, 콘솔에서 Lambda 설정을 바꾸지 않는다 · 비밀값 갱신 방법 · 이름 표), `docs/ARCHITECTURE.md`, `CLAUDE.md`(배포 · 리소스 이름 규칙 · `deploy.sh` 언급 · 배포 태그 `app-v*`/`data-v*`), `README.md`, `docs/DECISIONS.md`(Task 2 항목에 결과 추가가 아니라 새 항목이 필요하면 새로)
 - Delete: `contests/2026/deploy.sh`, `scripts/setup_episode_history.sh`
 
-- [ ] **Step 0:** `webapp/backend/api/main.py` 환경 변수 기본값 4개를 `readerboard-*` 새 이름으로 바꾼다(Task 9 에서 옛 이름으로 둔 것).
-- [ ] **Step 1:** `grep -rnE 'deploy\.sh|NpTrend|np-trend|NovelFlow[A-Z]|novelflow-|NovelRanks|ContestStats2025' docs/OPERATIONS.md docs/ARCHITECTURE.md CLAUDE.md README.md` → 역사 설명 외 0.
-- [ ] **Step 2: Commit** → PR → 머지 → 첫 배포 태그 `app-v1.0.0` · `data-v1.0.0`.
+- [x] **Step 0:** `webapp/backend/api/main.py` 환경 변수 기본값 4개를 `readerboard-*` 새 이름으로 바꾼다(Task 9 에서 옛 이름으로 둔 것). (건너뜀 — Task 9 이후 이미 새 이름이었다. 2026-12-16 확인)
+- [x] **Step 1:** `grep -rnE 'deploy\.sh|NpTrend|np-trend|NovelFlow[A-Z]|novelflow-|NovelRanks|ContestStats2025' docs/OPERATIONS.md docs/ARCHITECTURE.md CLAUDE.md README.md` → 역사 설명 외 0.
+- [x] **Step 2: Commit** → PR → 머지 → 첫 배포 태그 `app-v1.0.0` · `data-v1.0.0`. (배포 태그 부분은 대체됨 — 태그 없이 머지하면 CD 가 배포한다, DECISIONS 2026-12-09)
 
 ---
 
@@ -568,12 +568,12 @@ def test_drop_rehearsal_copy(self):                   # 태그 있음 + 보호 �
 - Produces: `LEGACY` — 서비스별 옛 이름 목록(Lambda 18, 상태 머신 4, 큐 5, 스케줄 6, 규칙 2, 알람 5, SNS 1, ECR 3, 테이블 4, 버킷 5(프론트 포함 — 테스트 테이블 · 버킷 2개씩은 Task 7 Step 7 에서 이미 지움), SSM 4 + `/NP-Trend/Contest2025/*`, IAM 역할 · 정책, ECS 클러스터 · 작업 정의 · CFN 스택, 옛 CloudFront Function · OAC), 임시 버킷 `readerboard-migration-<acct>`. `plan(clients) -> list[tuple[str, str, bool]]`(종류, 이름, 있음). `--execute` 없으면 목록만. 운영 테이블 4개는 지우기 전 온디맨드 백업 `final-<날짜>` → 백업 `AVAILABLE` 대기 → 삭제 방지 끄기 → 삭제. `final-*` 이 생기면 `pre-migration-*` 백업을 지운다. 버전 관리 버킷은 모든 버전을 지운 뒤 버킷 삭제. 이름이 `kei-health` 로 시작하면 어떤 경우에도 대상에서 뺀다. WAF `novelflow-web-plan` 은 목록에 넣지 않는다(이름 그대로 운영 — Task 4b 결정 1).
 - 옛 로그 그룹(옛 Lambda · 상태 머신 · Lambda 없는 것 · 2025 파이프라인)은 **지우지 않고** `put_retention_policy(retentionInDays=365)` 만 건다(Task 4b 결정 3 — 조사에 쓸 수 있게 두고 기록은 1년 뒤 저절로 사라진다. 빈 그룹은 비용 0). 목록에는 `log-retention` 종류로 나온다.
 
-- [ ] **Step 1: 실패하는 테스트** — `test_dry_run_deletes_nothing`, `test_never_touches_kei_health`(목록에 섞어 넣어도 제외), `test_old_log_groups_get_retention_not_deleted`(`delete_log_group` 0회, `put_retention_policy(365)` 1회씩), `test_waf_never_listed`, `test_table_delete_order`(호출 순서: create_backup → describe_backup 이 AVAILABLE → update_table(DeletionProtectionEnabled=False) → delete_table), `test_pre_migration_backups_removed`(final 백업 뒤 pre-migration 백업 delete_backup).
-- [ ] **Step 2~4:** FAIL → 구현 → PASS
-- [ ] **Step 5:** 코드 · Terraform 의 옛 이름 제거 PR → 머지 → apply(plan: 규칙 패턴 · 역할 정책 변경과 `moved` 만, 생성 · 삭제 0).
-- [ ] **Step 6:** `python infra/scripts/retire_legacy.py` 목록을 사용자에게 보인다 → 승인 → `--execute`.
-- [ ] **Step 7:** 관리자 IAM 사용자 이름 변경 `aws iam update-user --user-name <현재 이름> --new-user-name readerboard-admin`(사용자 승인, 키 유지 — 바로 `aws sts get-caller-identity` 로 확인).
-- [ ] **Step 8: 최종 확인** — `retire_legacy.py` 다시 → 남은 것 0(남는 옛 이름은 WAF `novelflow-web-plan` 과 보존 365일을 건 옛 로그 그룹뿐). 30일 뒤 지울 `final-*` 백업을 메모리에 남긴다(보관 비용 월 약 $0.12).
+- [x] **Step 1: 실패하는 테스트** — `test_dry_run_deletes_nothing`, `test_never_touches_kei_health`(목록에 섞어 넣어도 제외), `test_old_log_groups_get_retention_not_deleted`(`delete_log_group` 0회, `put_retention_policy(365)` 1회씩), `test_waf_never_listed`, `test_table_delete_order`(호출 순서: create_backup → describe_backup 이 AVAILABLE → update_table(DeletionProtectionEnabled=False) → delete_table), `test_pre_migration_backups_removed`(final 백업 뒤 pre-migration 백업 delete_backup).
+- [x] **Step 2~4:** FAIL → 구현 → PASS
+- [x] **Step 5:** 코드 · Terraform 의 옛 이름 제거 PR → 머지 → apply(plan: 규칙 패턴 · 역할 정책 변경과 `moved` 만, 생성 · 삭제 0).
+- [x] **Step 6:** `python infra/scripts/retire_legacy.py` 목록을 사용자에게 보인다 → 승인 → `--execute`.
+- [x] **Step 7:** 관리자 IAM 사용자 이름 변경 `aws iam update-user --user-name <현재 이름> --new-user-name readerboard-admin`(사용자 승인, 키 유지 — 바로 `aws sts get-caller-identity` 로 확인).
+- [x] **Step 8: 최종 확인** — `retire_legacy.py` 다시 → 남은 것 0(남는 옛 이름은 WAF `novelflow-web-plan` 과 보존 365일을 건 옛 로그 그룹뿐). 30일 뒤 지울 `final-*` 백업을 메모리에 남긴다(보관 비용 월 약 $0.12).
 
 ---
 

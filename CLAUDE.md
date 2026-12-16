@@ -52,7 +52,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   기반이라 다른 것이며, 회차별 감상인원은 외부에 노출되지 않아 재현할 수 없습니다.
 - **유효 회차 30개 미만이면 초반 잔류를 계산하지 않습니다**(`None` → 화면 `-`).
   `최신화/1화` 같은 대체 계산으로 채우지 마세요 — 표시 없이 정의가 바뀌어 정렬이 오염됩니다.
-- **연재(올린 날)는 연재 기록(`NovelFlowEpisodeHistory`, 실제 회차 목록)에서만 셉니다.** 회차 수 전날 대비 차이로 되돌리지 마세요 —
+- **연재(올린 날)는 연재 기록(`readerboard-episode-history`, 실제 회차 목록)에서만 셉니다.** 회차 수 전날 대비 차이로 되돌리지 마세요 —
   삭제와 업로드가 겹치면 업로드가 가려집니다(378108). 화면은 `/api/uploads` 하나를 씁니다. 날짜는 목록 날짜(예약 공개는 공개일로 찍힘 — 실측),
   지운·다시 올린·BONUS 회차도 셉니다. 2025 공모전은 기록하지 않습니다(연재 줄을 숨김).
   기록은 바뀐 밤에만 쓰고 나머지 밤의 확인 시각은 `readerboard-episode-checks`(확인 시각 테이블)에 남으므로(2026-12-09), **마지막 확인은 기록 `CheckedAt` 을 바로 읽지 말고
@@ -119,8 +119,7 @@ python scripts/backfill_ranking_snapshots.py --dry-run
 - 백엔드 배포 패키지에는 `api/` 아래 모듈이 **전부** 들어가야 합니다(`main.py`가 `analysis_report`를 import). 운영 zip 을 묶는 `infra/scripts/build.py`(`web-api`)는 `api/*.py`만 담으므로, `api/` 아래에 하위 폴더를 만들면 그것도 바꾸세요.
 - `raw_store.py`는 `crawler/`·`contests/2025/contest_detail_parser/`·`contests/2026/contest_detail_parser/`에 **같은 파일이 복사**돼 있습니다(zip 이 따로 묶임). 2026 파서의 `extract.py`도 크롤러 추출 규칙(배지·연재 상태·인생픽·잔류율)의 복사본입니다. 한쪽을 고치면 다른 쪽도 맞추세요.
   `episode_history.py`(연재 기록 해석·병합)도 `crawler/`(원본)·`contests/2026/contest_detail_parser/`·`webapp/backend/api/` 사본입니다 — `bash scripts/check_copies.sh`.
-- 2026 공모전 스택은 `bash contests/2026/deploy.sh [infra|code|orchestration|schedule|alarm]`로 배포합니다(2025 스택은 건드리지 않음). `code` 가 수집기·날짜 계산·파서 이미지·적재를, `orchestration`(별칭 `dmap`)이 DMap 상태 머신·IAM·실패 알림 규칙을 올립니다. 단 이 `deploy.sh` 는 옛 스택의 배포 경로이고 Terraform 전환일에 없어집니다. 그때까지는 `9f29ef9` 를 체크아웃한 판의 `deploy.sh` 로만 쓰세요(지금 판의 `deploy.sh` 는 `ALLOW_LEGACY_DEPLOY=1` 없이는 멈춤, OPERATIONS 참조).
-- crawler zip 은 Lambda **두 개**(`readerboard-daily-get-ranking` · `-get-novel-data`)가 핸들러만 달리 씁니다. 로그인 대체 경로 `readerboard-daily-get-ranking-browser` 는 옛 Playwright 이미지를 digest 로 고정한 별도 함수입니다(당분간, DECISIONS 2026-12-09). 프로젝트 이름은 **Readerboard**입니다(2026-12-08, 옛 이름 NovelFlow · NP-Trend). AWS 리소스 이름은 옛 이름 `np-trend`/`NP-Trend`/`NpTrend`와 `NovelFlow`/`novelflow`가 섞여 있고 Terraform 이전에서 한꺼번에 바꾸므로, 그전에 코드에서 임의로 바꾸지 마세요(배포된 리소스를 못 찾습니다). 단 **새로 만드는 리소스는 `readerboard` 이름**을 씁니다.
+- crawler zip 은 Lambda **두 개**(`readerboard-daily-get-ranking` · `-get-novel-data`)가 핸들러만 달리 씁니다. 로그인 대체 경로 `readerboard-daily-get-ranking-browser` 는 옛 Playwright 이미지를 digest 로 고정한 별도 함수입니다(당분간, DECISIONS 2026-12-09). 프로젝트 이름은 **Readerboard**입니다(2026-12-08, 옛 이름 NovelFlow · NP-Trend). AWS 리소스 이름은 모두 `readerboard-*` 입니다(Terraform 이전 완료, 옛 리소스는 2026-12-16 삭제). 예외 둘만 옛 이름 그대로입니다: WAF ACL `novelflow-web-plan`(Free 요금제 ACL, DECISIONS 2026-12-09)과 조사용으로 남긴 옛 로그 그룹(보존 365일, 스스로 만료). 이름을 코드에서 임의로 바꾸지 마세요(배포된 리소스를 못 찾습니다). **새로 만드는 리소스도 `readerboard` 이름**을 씁니다.
 - DECISIONS.md는 **append-only**입니다. 항목을 지우지 말고, 바뀐 결정은 새 항목을 쓰고 이전 항목 `상태`를 `대체됨 (→ 날짜)`로 바꿉니다. 템플릿은 파일 상단 「작성 규칙」.
 - DynamoDB Decimal은 `_convert_decimals()`로 변환합니다(`json.loads(json.dumps())` 이중 변환 대신).
 - 태그 통계 pruning(등장 < 2회)의 근거는 **용량이 아니라 노이즈 제거**입니다 — STATS 항목 실측 12.9KB로 400KB 상한의 3%뿐입니다.

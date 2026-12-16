@@ -34,7 +34,7 @@ ALGOLIA_RECORD_LIMIT = int(os.environ.get('ALGOLIA_RECORD_LIMIT', '50000'))
 FREE_TIER_WARN = 0.8
 BUDGET_NAME = os.environ['BUDGET_NAME']
 # 위 식별자는 필수 — Terraform 이 Lambda 환경 변수로 채운다(옛 리소스 ID 를 코드에 남기지 않는다).
-ACCOUNT_ID = os.environ.get('ACCOUNT_ID')   # 없으면 실행 때 STS 로 조회한다 — 공개 리포라 박지 않는다(contests/2026/deploy.sh 와 같은 원칙)
+ACCOUNT_ID = os.environ.get('ACCOUNT_ID')   # 없으면 실행 때 STS 로 조회한다 — 공개 리포라 박지 않는다
 
 
 @dataclass
